@@ -139,6 +139,20 @@ fn charge<T: LispContext>(ctx: &T, units: usize) -> Result<(), EvalError<T>> {
     ctx.consume_fuel(u32::try_from(units).unwrap_or(u32::MAX))
 }
 
+/// Collect a list or vector argument, charging one fuel unit per element.
+fn expect_list_or_vector<T: LispContext>(
+    exp: &LispExp<T>,
+    ctx: &T,
+) -> Result<Vec<LispExp<T>>, EvalError<T>> {
+    match exp {
+        LispExp::Vector(items) => {
+            charge(ctx, items.len())?;
+            Ok(items.to_vec())
+        }
+        other => expect_list(other, ctx),
+    }
+}
+
 /// Collect a list argument into a vector, charging one fuel unit per element.
 ///
 /// Charges the proper prefix after collection; a dotted tail is ignored.
@@ -175,7 +189,7 @@ fn expect_string<T: LispContext>(exp: &LispExp<T>) -> Result<String, EvalError<T
 
 fn format_number(n: f64) -> String {
     const EXACT_INTEGER_LIMIT: f64 = 9_007_199_254_740_992.0;
-    
+
     if n.is_finite()
         && n.fract() == 0.0
         && n.abs() < EXACT_INTEGER_LIMIT

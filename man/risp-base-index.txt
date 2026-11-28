@@ -15,7 +15,7 @@ DESCRIPTION
     parameters; native signatures are in their documentation strings.
     In rsedit, C-h f on a function name opens its help.
 
-    There are 111 base function names, including aliases, and 28 special
+    There are 112 base function names, including aliases, and 28 special
     form names in this version. Native functions supplied by an embedding
     application are not included.
 
@@ -111,6 +111,7 @@ CHANGING A LIST BINDING
 STRINGS AND TEXT
         make-string               repeat the first character of a string
         concat                    join strings
+        string-join               join a list of strings, with a separator
         substring                 part of a string, using character indices
         split-string              split on whitespace or a literal separator
         string=                   whether two strings have equal contents

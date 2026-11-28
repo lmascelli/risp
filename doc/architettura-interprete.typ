@@ -2601,6 +2601,8 @@ Le funzioni di aiuto leggono gli argomenti in modo uniforme:
   `WrongArgumentType` con il nome del tipo atteso;
 - `expect_list` accetta una lista o `nil`, ne copia gli elementi in un vettore
   e #emph[addebita un'unità di carburante per elemento] (`charge`);
+- `expect_list_or_vector` fa lo stesso e accetta anche un vettore: la usano
+  `mapcar`, `mapc` e `string-join`;
 - `call_callable` chiama una lambda, una primitiva o un simbolo (@chiamate);
 - `find_member` e `find_assoc` sono il cuore di `member`/`memq` e di
   `assoc`/`assq`: scorrono la lista con `expect_list` e confrontano con
@@ -2628,6 +2630,7 @@ Le funzioni di aiuto leggono gli argomenti in modo uniforme:
   [`make-string`], [`(make-string N "x")` ripete il #emph[primo carattere] della stringa N volte.],
   [`string-to-number`], [0 per un testo non numerico; usa `f64::from_str`.],
   [`split-string`], [Senza separatori divide sugli spazi bianchi e scarta i pezzi vuoti; con una stringa vuota divide in caratteri; altrimenti divide sulle occorrenze letterali della stringa data (`"::"` è un solo separatore di due caratteri, non due separatori).],
+  [`string-join`], [Accetta una lista o un vettore, come `mapcar`; un separatore assente o `nil` è la stringa vuota. Le stringhe vuote restano, così unire con un separatore ciò che `split-string` ha diviso a quel separatore ridà la stringa di partenza. Un'unità di carburante per elemento (`expect_list_or_vector`). La lunghezza del risultato è calcolata prima di copiare, con aritmetica controllata, e riservata in una volta con `try_reserve_exact`: un separatore ripetuto oltre la memoria è un `RuntimeMessage`, come in `make-string`, e non un abort.],
   [`string-trim`, `string-trim-left`, `string-trim-right`], [Tolgono gli spazi bianchi in testa e in coda, solo in testa o solo in coda, e lasciano quelli interni. Sono gli stessi su cui divide `split-string` senza separatori, cioè i caratteri Unicode `White_Space` (`str::trim`, `trim_start`, `trim_end` e `split_whitespace`), così le primitive vanno d'accordo; `string-trim` è `string-trim-left` di `string-trim-right`.],
   [`intern`, `symbol-name`], [Da stringa a simbolo e ritorno.],
   [`read`], [Legge con `Parser::for_data`, quindi restituisce dati e non valuta nulla. Vuole esattamente un valore nella stringa; `end-of-file` se il testo finisce prima, `invalid-read-syntax` per il resto. Un'unità di carburante per byte.],

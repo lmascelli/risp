@@ -484,20 +484,6 @@ fn primitive_elt<T: LispContext>(
     }
 }
 
-/// Collect a list or vector argument, charging one fuel unit per element.
-fn expect_list_or_vector<T: LispContext>(
-    exp: &LispExp<T>,
-    ctx: &T,
-) -> Result<Vec<LispExp<T>>, EvalError<T>> {
-    match exp {
-        LispExp::Vector(items) => {
-            charge(ctx, items.len())?;
-            Ok(items.to_vec())
-        }
-        other => expect_list(other, ctx),
-    }
-}
-
 const MAPCAR_DOC: &str = "(mapcar FUNCTION SEQUENCE): Apply FUNCTION to each element \
                  of SEQUENCE, a list or a vector, in turn and return a list of \
                  the results. FUNCTION may be a lambda, a primitive, or a \

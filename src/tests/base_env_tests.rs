@@ -403,6 +403,96 @@ mod tests {
     }
 
     #[test]
+    fn string_join_puts_the_separator_between_each_two() {
+        assert_eq!(
+            eval_ok("(string-join '(\"a\" \"b\" \"c\") \", \")"),
+            LispExp::string("a, b, c".into())
+        );
+        assert_eq!(
+            eval_ok("(string-join '(\"città\" \"è\") \" · \")"),
+            LispExp::string("città · è".into())
+        );
+    }
+
+    #[test]
+    fn string_join_without_a_separator_or_with_nil_puts_nothing_between() {
+        for call in [
+            "(string-join '(\"a\" \"b\" \"c\"))",
+            "(string-join '(\"a\" \"b\" \"c\") nil)",
+            "(string-join '(\"a\" \"b\" \"c\") \"\")",
+        ] {
+            assert_eq!(eval_ok(call), LispExp::string("abc".into()), "{call}");
+        }
+    }
+
+    #[test]
+    fn string_join_of_one_string_or_of_none() {
+        assert_eq!(
+            eval_ok("(string-join '(\"a\") \"-\")"),
+            LispExp::string("a".into())
+        );
+        assert_eq!(
+            eval_ok("(string-join nil \"-\")"),
+            LispExp::string("".into())
+        );
+        assert_eq!(
+            eval_ok("(string-join [] \"-\")"),
+            LispExp::string("".into())
+        );
+    }
+
+    #[test]
+    fn string_join_takes_a_vector_as_mapcar_does() {
+        assert_eq!(
+            eval_ok("(string-join [\"x\" \"y\" \"z\"] \"/\")"),
+            LispExp::string("x/y/z".into())
+        );
+    }
+
+    #[test]
+    fn string_join_keeps_empty_strings_and_undoes_split_string() {
+        assert_eq!(
+            eval_ok("(string-join '(\"\" \"a\" \"\") \"|\")"),
+            LispExp::string("|a|".into())
+        );
+        for text in ["| a | b |", "a::b::::c", "::", ""] {
+            let separator = if text.contains("::") { "::" } else { "|" };
+            assert_eq!(
+                eval_ok(&format!(
+                    "(string-join (split-string {text:?} {separator:?}) {separator:?})"
+                )),
+                LispExp::string(text.into()),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn string_join_wants_strings() {
+        for call in [
+            "(string-join '(\"a\" 1 \"c\") \"-\")",
+            "(string-join '(\"a\" b) \"-\")",
+            "(string-join \"abc\" \"-\")",
+            "(string-join '(\"a\" \"b\") 5)",
+        ] {
+            assert!(
+                matches!(eval_err(call), EvalError::WrongArgumentType { .. }),
+                "{call}"
+            );
+        }
+    }
+
+    #[test]
+    fn string_join_wants_one_or_two_arguments() {
+        for call in ["(string-join)", "(string-join '(\"a\") \"-\" \"+\")"] {
+            assert!(
+                matches!(eval_err(call), EvalError::WrongNumberOfArguments { .. }),
+                "{call}"
+            );
+        }
+    }
+
+    #[test]
     fn number_to_string_omits_the_decimal_point_for_integral_values() {
         assert_eq!(eval_ok("(number-to-string 5)"), LispExp::string("5".into()));
         assert_eq!(

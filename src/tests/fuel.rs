@@ -199,6 +199,41 @@ mod tests {
         }
     }
 
+        #[test]
+    fn string_join_charges_one_unit_per_string() {
+        let strings = || ["a", "b", "c"].map(|s| LispExp::string(s.into())).to_vec();
+        for sequence in [LispExp::proper_list(strings()), LispExp::vec(strings())] {
+            for (budget, succeeds) in [(3, true), (4, true), (2, false), (0, false)] {
+                let (env, ctx) = fuel_env(budget);
+                let _scope = ctx.fuel.begin();
+                let LispExp::Primitive { pointer, .. } = env.get_function("string-join").unwrap()
+                else {
+                    panic!("string-join is not a primitive");
+                };
+                let result = pointer(
+                    &[sequence.clone(), LispExp::string("-".into())],
+                    env.clone(),
+                    &ctx,
+                );
+                if succeeds {
+                    assert_eq!(result, Ok(LispExp::string("a-b-c".into())), "{budget}");
+                } else {
+                    assert_eq!(result, Err(EvalError::OutOfFuel), "{budget}");
+                }
+            }
+        }
+        // Nothing to join costs nothing, even with the budget spent.
+        let (env, ctx) = fuel_env(0);
+        let _scope = ctx.fuel.begin();
+        let LispExp::Primitive { pointer, .. } = env.get_function("string-join").unwrap() else {
+            panic!("string-join is not a primitive");
+        };
+        assert_eq!(
+            pointer(&[LispExp::nil()], env, &ctx),
+            Ok(LispExp::string("".into()))
+        );
+    }
+
     #[test]
     fn unwind_protect_does_not_refill_normal_evaluation() {
         let (env, ctx) = fuel_env(50);

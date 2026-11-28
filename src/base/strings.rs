@@ -59,6 +59,66 @@ fn primitive_concat<T: LispContext>(
     Ok(LispExp::string(result))
 }
 
+const STRING_JOIN_DOC: &str = "(string-join STRINGS &optional SEPARATOR): Return the \
+                 strings of STRINGS, a list or a vector, joined into one, with SEPARATOR \
+                 between each two. Without SEPARATOR, or with nil, nothing goes between \
+                 them. Empty strings are kept, so joining what `split-string' cut at a \
+                 separator with that separator gives the string back. An element that is \
+                 not a string is an error.\n\n\
+                 The way to make one string of many: joining them with `concat' one at a \
+                 time copies what has been built so far at each step.\n\n\
+                 Example:\n\
+                 (string-join '(\"a\" \"b\" \"c\") \", \") => \"a, b, c\"\n\
+                 (string-join [\"x\" \"y\"])            => \"xy\"\n\
+                 (string-join nil \"-\")                => \"\"";
+
+fn primitive_string_join<T: LispContext>(
+    args: &[LispExp<T>],
+    _env: Arc<Env<T>>,
+    ctx: &T,
+) -> Result<LispExp<T>, EvalError<T>> {
+    if args.is_empty() || args.len() > 2 {
+        return Err(EvalError::WrongNumberOfArguments {
+            expected: 1,
+            got: args.len(),
+        });
+    }
+    let items = expect_list_or_vector(&args[0], ctx)?;
+    let separator = match args.get(1) {
+        Some(separator) if !separator.is_nil() => expect_string(separator)?,
+        _ => String::new(),
+    };
+    let parts = items
+        .iter()
+        .map(expect_string)
+        .collect::<Result<Vec<String>, _>>()?;
+    // The size is known before anything is copied: one allocation, and a
+    // separator repeated past what memory can hold is an error, as in
+    // `make-string', not an abort.
+    let capacity = separator
+        .len()
+        .checked_mul(parts.len().saturating_sub(1))
+        .and_then(|between| {
+            parts
+                .iter()
+                .try_fold(between, |size, part| size.checked_add(part.len()))
+        })
+        .ok_or_else(|| {
+            EvalError::RuntimeMessage("string-join: requested size is too large".into())
+        })?;
+    let mut joined = String::new();
+    joined.try_reserve_exact(capacity).map_err(|_| {
+        EvalError::RuntimeMessage("string-join: unable to allocate the joined string".into())
+    })?;
+    for (index, part) in parts.iter().enumerate() {
+        if index > 0 {
+            joined.push_str(&separator);
+        }
+        joined.push_str(part);
+    }
+    Ok(LispExp::string(joined))
+}
+
 const STRING_EQ_DOC: &str = "(string= STRING1 STRING2): Return t if STRING1 and STRING2 \
                  have the same contents, nil otherwise.\n\n\
                  Example:\n\
@@ -424,6 +484,7 @@ fn primitive_format<T: LispContext>(
 pub(super) fn install<T: LispContext>(into: &Registry<T>) {
     into.function("make-string", primitive_make_string, MAKE_STRING_DOC);
     into.function("concat", primitive_concat, CONCAT_DOC);
+    into.function("string-join", primitive_string_join, STRING_JOIN_DOC);
     into.function("string=", primitive_string_eq, STRING_EQ_DOC);
     into.function("string<", primitive_string_lt, STRING_LT_DOC);
     into.function("string-diff", primitive_string_diff, STRING_DIFF_DOC);
