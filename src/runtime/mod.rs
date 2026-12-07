@@ -3,7 +3,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct RuntimeId(u64);
 
-
 pub struct Runtime {
     id: RuntimeId,
 }
@@ -31,7 +30,7 @@ impl Runtime {
                     Ok(previous) => break RuntimeId(previous),
                     Err(_) => continue,
                 }
-            }
+            },
         }
     }
 }

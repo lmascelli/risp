@@ -18,7 +18,7 @@ pub struct Value {
 
 impl Value {
     pub fn integer(value: i64) -> Self {
-        Self{
+        Self {
             repr: ValueRepr::Integer(value),
         }
     }
