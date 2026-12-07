@@ -55,7 +55,7 @@ impl Page {
     }
 }
 
-struct Arena {
+pub(crate) struct Arena {
     pages: Vec<Page>,
 }
 
