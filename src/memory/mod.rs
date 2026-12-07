@@ -28,7 +28,7 @@ impl Page {
     }
 
     pub(crate) fn get(&self, index: usize) -> Option<&Slot> {
-        if self.slots.len() >= index {
+        if index >= self.slots.len() {
             None
         } else {
             Some(&self.slots[index])
@@ -83,32 +83,40 @@ impl Arena {
     }
 
     pub(crate) fn allocate(&mut self, object: Object) -> (usize, u64) {
-        let (page, page_index) = match self.last_page_mut() {
-            None => {
-                self.pages.push(Page::new());
-                (&mut self.pages[0], 0)
-            }
-            Some((page, page_index)) => (page, page_index),
+        let needs_new_page = match self.last_page() {
+            None => true,
+            Some((page, _)) => page.is_full(),
         };
 
-        let generation = page.push(object);
+        if needs_new_page {
+            self.pages.push(Page::new());
+        }
+
+        let (page, page_index) = self
+            .last_page_mut()
+            .expect("Arena must contain a page");
+
         let page_offset = page_index
             .checked_mul(SLOTS_PER_PAGE)
             .expect("Page_offset overflow");
         let index = page_offset
             .checked_add(page.last_free_index())
             .expect("Arena index overflow");
+
+        let generation = page.push(object);
+
         (index, generation)
     }
 
     pub(crate) fn get(&self, slot: usize, generation: u64) -> Option<&Object> {
         let slot_index = slot % SLOTS_PER_PAGE;
-        let page_index = slot - slot_index * SLOTS_PER_PAGE;
+        let page_index = slot / SLOTS_PER_PAGE;
 
-        let slot = self.pages.get(page_index).as_ref()?.get(slot_index)?;
+        let page = self.pages.get(page_index)?;
+        let entry = page.get(slot_index)?;
 
-        if slot.generation == generation {
-            Some(&slot.object)
+        if entry.generation == generation {
+            Some(&entry.object)
         } else {
             None
         }
