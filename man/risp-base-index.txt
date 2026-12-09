@@ -65,6 +65,7 @@ BUILDING AND READING LISTS
         cdr                       the tail of a cons cell; nil gives nil
         nth                       the list element at a zero-based index
         nthcdr                    the list tail after N cells
+        last                      the last cell of a list, or its last N
         append                    join lists, sharing the final argument
         identity                  return the argument unchanged
 

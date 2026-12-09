@@ -2571,7 +2571,7 @@ impl<T: LispContext> Registry<'_, T> {
   [`functions`], [8], [`funcall`, `eval`, `eval-string`, `eval-string-safe`, `throw`, `signal`, `function-doc`, `variable-doc`],
   [`inspect`], [6], [`boundp`, `symbol-value`, `function-arglist`, `all-functions`, `all-macros`, `all-variables`],
   [`json`], [2], [`json-parse-string`, `json-serialize`],
-  [`lists`], [21], [`car`, `cdr`, `cons`, `list`, `nth`, `nthcdr`, `length`, `append`, `reverse`, `member`, `memq`, `assoc`, `assq`, `elt`, `mapcar`, `mapc`, `apply`, `identity`, `add-to-list`, `append-to-list`, `remove-from-list`],
+  [`lists`], [22], [`car`, `cdr`, `cons`, `list`, `nth`, `nthcdr`, `last`, `length`, `append`, `reverse`, `member`, `memq`, `assoc`, `assq`, `elt`, `mapcar`, `mapc`, `apply`, `identity`, `add-to-list`, `append-to-list`, `remove-from-list`],
   [`math`], [10], [`+`, `-`, `*`, `/`, `mod`, `%`, `abs`, `floor`, `1+`, `1-`],
   [`predicates`], [14], [`eq`, `eql`, `equal`, `null`, `not`, `consp`, `listp`, `stringp`, `numberp`, `symbolp`, `functionp`, `vectorp`, `zerop`, `atom`],
   [`readable`], [3], [`read`, `prin1-to-string`, `readablep`],

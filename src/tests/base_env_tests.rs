@@ -78,6 +78,55 @@ mod tests {
     }
 
     #[test]
+    fn last_is_the_last_cell_and_its_car_the_last_element() {
+        assert_eq!(eval_ok("(last '(1 2 3))"), eval_ok("'(3)"));
+        assert_eq!(eval_ok("(car (last '(1 2 3)))"), LispExp::number(3.0));
+        assert_eq!(eval_ok("(last '(a))"), eval_ok("'(a)"));
+        assert_eq!(eval_ok("(last nil)"), LispExp::nil());
+    }
+
+    #[test]
+    fn last_with_n_takes_that_many_cells_from_the_end() {
+        assert_eq!(eval_ok("(last '(1 2 3 4) 2)"), eval_ok("'(3 4)"));
+        assert_eq!(eval_ok("(last '(1 2 3) 3)"), eval_ok("'(1 2 3)"));
+        assert_eq!(eval_ok("(last '(1 2 3) 99)"), eval_ok("'(1 2 3)"));
+        assert_eq!(eval_ok("(last '(1 2 3) nil)"), eval_ok("'(3)"));
+        assert_eq!(eval_ok("(last '(1 2 3) 0)"), LispExp::nil());
+        assert_eq!(eval_ok("(last '(1 2 3) -1)"), LispExp::nil());
+    }
+
+    #[test]
+    fn last_shares_the_list_and_keeps_a_dotted_end() {
+        // The tail is LIST's own: a change through it is seen in LIST.
+        assert_eq!(
+            eval_ok("(let ((l (list 1 2 3))) (eq (last l) (nthcdr 2 l)))"),
+            LispExp::t()
+        );
+        assert_eq!(eval_ok("(last '(1 2 . 3))"), eval_ok("'(2 . 3)"));
+        assert_eq!(eval_ok("(last '(1 2 . 3) 0)"), LispExp::number(3.0));
+    }
+
+    #[test]
+    fn last_wants_a_list_and_at_most_a_count() {
+        assert!(matches!(
+            eval_err("(last)"),
+            EvalError::WrongNumberOfArguments { .. }
+        ));
+        assert!(matches!(
+            eval_err("(last '(1) 1 2)"),
+            EvalError::WrongNumberOfArguments { .. }
+        ));
+        assert!(matches!(
+            eval_err("(last 5)"),
+            EvalError::WrongArgumentType { .. }
+        ));
+        assert!(matches!(
+            eval_err("(last '(1 2) \"one\")"),
+            EvalError::WrongArgumentType { .. }
+        ));
+    }
+
+    #[test]
     fn macro_arguments_are_nested_data_without_evaluation() {
         assert_eq!(
             eval_ok("\

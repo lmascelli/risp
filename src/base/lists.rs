@@ -298,6 +298,68 @@ fn primitive_nthcdr<T: LispContext>(
     Ok(cursor)
 }
 
+const LAST_DOC: &str = "(last LIST &optional N): Return the last N cells of LIST, \
+                 1 by default: the list of its last element, not the element, which \
+                 is (car (last LIST)). With N at or past the length of LIST, all of \
+                 LIST; with N of 0, what ends LIST, nil for a proper list; with a \
+                 negative N, nil. LIST is shared, not copied. A dotted list keeps its \
+                 end: (last '(1 2 . 3)) is (2 . 3).\n\n\
+                 Example:\n\
+                 (last '(1 2 3))       => (3)\n\
+                 (car (last '(1 2 3))) => 3\n\
+                 (last '(1 2 3) 2)     => (2 3)\n\
+                 (last nil)            => nil";
+
+fn primitive_last<T: LispContext>(
+    args: &[LispExp<T>],
+    _env: Arc<Env<T>>,
+    ctx: &T,
+) -> Result<LispExp<T>, EvalError<T>> {
+    if args.is_empty() || args.len() > 2 {
+        return Err(EvalError::WrongNumberOfArguments {
+            expected: 1,
+            got: args.len(),
+        });
+    }
+    let n = match args.get(1) {
+        Some(n) if !n.is_nil() => expect_number(n)?,
+        _ => 1.0,
+    };
+    if n < 0.0 {
+        return Ok(LispExp::nil());
+    }
+    // The cells are counted first, then the walk stops N from the end: two
+    // walks, charged per cell, and nothing copied.
+    let mut cells = 0usize;
+    let mut cursor = &args[0];
+    loop {
+        match cursor {
+            LispExp::Cons(cell) => {
+                cells += 1;
+                cursor = &cell.cdr;
+            }
+            _ if cells > 0 || cursor.is_nil() => break,
+            other => {
+                return Err(EvalError::WrongArgumentType {
+                    expected: "List".into(),
+                    got: other.clone(),
+                });
+            }
+        }
+    }
+    charge(ctx, cells)?;
+    let skip = cells.saturating_sub(n as usize);
+    let mut tail = args[0].clone();
+    for _ in 0..skip {
+        if let LispExp::Cons(cell) = &tail {
+            let next = cell.cdr.clone();
+            tail = next;
+        }
+    }
+    charge(ctx, skip)?;
+    Ok(tail)
+}
+
 const LENGTH_DOC: &str = "(length SEQUENCE): Return the number of elements in \
                  SEQUENCE, which may be a list, vector, string, or nil (0).\n\n\
                  Example:\n\
@@ -582,6 +644,7 @@ pub(super) fn install<T: LispContext>(into: &Registry<T>) {
     into.function("list", primitive_list, LIST_DOC);
     into.function("nth", primitive_nth, NTH_DOC);
     into.function("nthcdr", primitive_nthcdr, NTHCDR_DOC);
+    into.function("last", primitive_last, LAST_DOC);
     into.function("length", primitive_length, LENGTH_DOC);
     into.function("append", primitive_append, APPEND_DOC);
     into.function("reverse", primitive_reverse, REVERSE_DOC);
