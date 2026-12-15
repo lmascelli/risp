@@ -73,6 +73,8 @@ SEQUENCES AND ASSOCIATION LISTS
         length                    the length of a list, vector or string
         elt                       an element of a list, vector or string
         reverse                   a new sequence in the opposite order
+        sort                      stable ordered copy of a proper list or
+                                  vector, using a strict two-argument predicate
         member                    find an equal element and return a list tail
         memq                      currently the same search as member
         assoc                     find an association by a structurally equal

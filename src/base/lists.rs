@@ -451,6 +451,87 @@ fn primitive_reverse<T: LispContext>(
     }
 }
 
+const SORT_DOC: &str = "(sort SEQUENCE PREDICATE): Return a new proper list or vector of the \
+                 same kind as SEQUENCE, leaving the input unchanged. PREDICATE takes two \
+                 elements and returns non-nil if the first must strictly precede the second. \
+                 Elements that compare equal retain their original order. A symbol names a \
+                 function, resolved once. A predicate error stops the sort immediately.\n\n\
+                 Examples:\n\
+                 (sort '(3 1 2) '<) => (1 2 3)\n\
+                 (sort [1 3 2] '>) => [3 2 1]\n\
+                 (sort '((2 a) (1 b) (2 c)) (lambda (x y) (< (car x) (car y))))\n\
+                 => ((1 b) (2 a) (2 c))";
+
+fn primitive_sort<T: LispContext>(
+    args: &[LispExp<T>],
+    env: Arc<Env<T>>,
+    ctx: &T,
+) -> Result<LispExp<T>, EvalError<T>> {
+    exact_arity(args, 2)?;
+    // A dotted tail must not silently disappear from the result.
+    let vector = matches!(args[0], LispExp::Vector(_));
+    let mut items = if vector {
+        expect_list_or_vector(&args[0], ctx)?
+    } else {
+        let mut items = Vec::new();
+        let mut tail = &args[0];
+        while let LispExp::Cons(cell) = tail {
+            charge(ctx, 1)?;
+            items.push(cell.car.clone());
+            tail = &cell.cdr;
+        }
+        if !tail.is_nil() {
+            return Err(EvalError::WrongArgumentType {
+                expected: "Proper list or vector".into(),
+                got: args[0].clone(),
+            });
+        }
+        items
+    };
+    let predicate = match &args[1] {
+        LispExp::Symbol(name) => resolve_function(name, &env)?,
+        value => value.clone(),
+    };
+    if !matches!(
+        predicate,
+        LispExp::Lambda(_) | LispExp::Primitive { .. } | LispExp::Native { .. }
+    ) {
+        return Err(EvalError::UncorrectFunctionDefinition);
+    }
+
+    // Bottom-up merge sort: a Lisp comparison can fail or exit nonlocally.
+    // Ask only whether the right item precedes the left, taking the left
+    // on ties. Even an inconsistent predicate cannot stall the merge.
+    let mut merged = Vec::with_capacity(items.len());
+    let mut width = 1;
+    while width < items.len() {
+        merged.clear();
+        for pair in items.chunks(width * 2) {
+            let (mut left, mut right) = pair.split_at(width.min(pair.len()));
+            while let ([a, rest_a @ ..], [b, rest_b @ ..]) = (left, right) {
+                charge(ctx, 1)?;
+                let before = call_callable(&predicate, &[b.clone(), a.clone()], env.clone(), ctx)?;
+                if before.is_truthy() {
+                    merged.push(b.clone());
+                    right = rest_b;
+                } else {
+                    merged.push(a.clone());
+                    left = rest_a;
+                }
+            }
+            merged.extend_from_slice(left);
+            merged.extend_from_slice(right);
+        }
+        std::mem::swap(&mut items, &mut merged);
+        width *= 2;
+    }
+    Ok(if vector {
+        LispExp::vec(items)
+    } else {
+        LispExp::proper_list(items)
+    })
+}
+
 const MEMBER_DOC: &str = "(member ELEMENT LIST): Return the first sublist of LIST whose \
                  car is `equal` to ELEMENT, or nil if not found.\n\n\
                  Example:\n\
@@ -648,6 +729,7 @@ pub(super) fn install<T: LispContext>(into: &Registry<T>) {
     into.function("length", primitive_length, LENGTH_DOC);
     into.function("append", primitive_append, APPEND_DOC);
     into.function("reverse", primitive_reverse, REVERSE_DOC);
+    into.function("sort", primitive_sort, SORT_DOC);
     into.function("member", primitive_member, MEMBER_DOC);
     into.function("memq", primitive_memq, MEMQ_DOC);
     into.function("assoc", primitive_assoc, ASSOC_DOC);

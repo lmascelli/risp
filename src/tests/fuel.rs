@@ -164,6 +164,29 @@ mod tests {
     }
 
     #[test]
+    fn sort_charges_for_input_and_before_each_comparison() {
+        // Four elements and four comparisons when every pair ties. The
+        // native predicate itself consumes no fuel, so count its calls.
+        let items = || (0..4).map(|n| LispExp::number(n as f64)).collect();
+        for seq in [LispExp::proper_list(items()), LispExp::vec(items())] {
+            for (budget, comparisons) in [(0, 0), (3, 0), (4, 0), (5, 1), (7, 3), (8, 4)] {
+                let (env, ctx) = fuel_env(budget);
+                let _scope = ctx.fuel.begin();
+                let LispExp::Primitive { pointer, .. } = env.get_function("sort").unwrap() else {
+                    panic!("sort is not a primitive");
+                };
+                let result = pointer(&[seq.clone(), LispExp::symbol("tick!".into())], env, &ctx);
+                assert_eq!(ctx.ticks.load(Ordering::Relaxed), comparisons);
+                if budget == 8 {
+                    assert_eq!(result, Ok(seq.clone()));
+                } else {
+                    assert_eq!(result, Err(EvalError::OutOfFuel));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn member_and_memq_charge_only_visited_cells() {
         for search in ["member", "memq"] {
             for (needle, budget, succeeds) in [

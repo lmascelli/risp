@@ -78,6 +78,117 @@ mod tests {
     }
 
     #[test]
+    fn sort_preserves_kind_and_does_not_change_the_input() {
+        for (src, expected) in [
+            ("(sort nil '<)", "nil"),
+            ("(sort [] '<)", "[]"),
+            ("(sort '(1) '<)", "'(1)"),
+            ("(sort [3 1 4 1 2] '>)", "[4 3 2 1 1]"),
+            ("(sort '(3 1 4 1 2) '<)", "'(1 1 2 3 4)"),
+            (r#"(sort '("b" "aa" "a") 'string<)"#, r#"'("a" "aa" "b")"#),
+        ] {
+            assert_eq!(eval_ok(src), eval_ok(expected), "{src}");
+        }
+        assert_eq!(
+            eval_ok("(let ((v [3 1 2]) (xs '(3 1 2))) (list (sort v '<) v (sort xs '<) xs))"),
+            eval_ok("(list [1 2 3] [3 1 2] '(1 2 3) '(3 1 2))")
+        );
+    }
+
+    #[test]
+    fn sort_keeps_the_order_of_equal_keys_across_runs_and_captures_bindings() {
+        let sorted = eval_ok(
+            "(let ((index 1))
+               (sort '((a 2) (b 0) (c 2) (d 1) (e 0) (f 2) (g 0))
+                     (lambda (x y) (< (nth index x) (nth index y)))))",
+        );
+        assert_eq!(
+            sorted,
+            eval_ok("'((b 0) (e 0) (g 0) (d 1) (a 2) (c 2) (f 2))")
+        );
+        // Only nil is false. Zero is a valid, true comparison result.
+        assert_eq!(
+            eval_ok("(sort [3 1 2] (lambda (a b) (if (< a b) 0 nil)))"),
+            eval_ok("[1 2 3]")
+        );
+    }
+
+    #[test]
+    fn sort_accepts_function_aliases_and_native_predicates() {
+        let env = env_with_primitives();
+        env.set_function("earlier".into(), LispExp::symbol("<".into()));
+        env.set_variable("before".into(), env.get_function("<").unwrap());
+        env.set_function(
+            "never".into(),
+            LispExp::native(|_, _, _| Ok(LispExp::nil()), None),
+        );
+        assert_eq!(
+            eval_str(
+                "(list (sort [2 1] 'earlier) (sort [2 1] before) (sort [2 1] 'never))",
+                env
+            )
+            .unwrap(),
+            eval_ok("(list [1 2] [1 2] [2 1])")
+        );
+    }
+
+    #[test]
+    fn sort_rejects_bad_sequences_predicates_and_arity() {
+        for src in ["(sort '(1 . 2) '<)", "(sort 1 '<)", r#"(sort "xyz" '<)"#] {
+            assert!(matches!(eval_err(src), EvalError::WrongArgumentType { .. }));
+        }
+        for src in ["(sort [1])", "(sort nil '< 1)"] {
+            assert!(matches!(
+                eval_err(src),
+                EvalError::WrongNumberOfArguments { expected: 2, .. }
+            ));
+        }
+        assert_eq!(
+            eval_err("(sort [] 1)"),
+            EvalError::UncorrectFunctionDefinition
+        );
+        assert_eq!(
+            eval_err("(sort '(1) 'missing)"),
+            EvalError::UndefinedFunction("missing".into())
+        );
+    }
+
+    #[test]
+    fn sort_propagates_the_first_failure_or_nonlocal_exit() {
+        let env = env_with_primitives();
+        let err = eval_str(
+            "(setq calls 0 xs '(4 2 3 1))
+             (sort xs (lambda (a b) (setq calls (1+ calls)) (missing-predicate a b)))",
+            env.clone(),
+        );
+        assert_eq!(
+            err,
+            Err(EvalError::UndefinedFunction("missing-predicate".into()))
+        );
+        assert_eq!(
+            eval_str("(cons calls xs)", env).unwrap(),
+            eval_ok("'(1 4 2 3 1)")
+        );
+        assert_eq!(
+            eval_ok("(catch 'stop (sort [2 1] (lambda (a b) (throw 'stop 7))))"),
+            LispExp::number(7.0)
+        );
+    }
+
+    #[test]
+    fn sort_handles_long_uneven_inputs_with_duplicate_keys() {
+        let env = env_with_primitives();
+        let mut keys: Vec<_> = (0..4097).map(|i| (i * 73) % 101).collect();
+        let values = |xs: &[i32]| xs.iter().map(|n| LispExp::number(*n as f64)).collect();
+        env.set_variable("keys".into(), LispExp::proper_list(values(&keys)));
+        keys.sort();
+        assert_eq!(
+            eval_str("(sort keys '<)", env).unwrap(),
+            LispExp::proper_list(values(&keys))
+        );
+    }
+
+    #[test]
     fn last_is_the_last_cell_and_its_car_the_last_element() {
         assert_eq!(eval_ok("(last '(1 2 3))"), eval_ok("'(3)"));
         assert_eq!(eval_ok("(car (last '(1 2 3)))"), LispExp::number(3.0));

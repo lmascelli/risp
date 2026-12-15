@@ -108,7 +108,7 @@ viene corretto, si aggiorna la descrizione qui e si toglie la scheda là.
   [`utils.rs`], [Arità, grammatica dei parametri, legame degli argomenti, conversione dati → forme, mappatura errori → condizioni.],
   [`fuel.rs`], [Il meccanismo del carburante (@carburante). Non dipende da nulla e il valutatore non lo usa direttamente: serve all'host per implementare `consume_fuel`.],
   [`handshake.rs`], [`bootstrap_vm`: crea l'ambiente radice, installa le primitive e verifica che l'interprete funzioni.],
-  [`base/`], [Le 108 primitive indipendenti dall'host, in tredici moduli (@primitive-base).],
+  [`base/`], [Le 114 primitive indipendenti dall'host, in tredici moduli (@primitive-base).],
   [`tests/`], [I test dell'interprete, eseguiti con il contesto `()`.],
 )
 
@@ -119,7 +119,7 @@ esempio, chiama direttamente anche `eval` e `Parser`.
 
 #canvas(height: 6.3cm)[
   #node(6.6cm, 0.4cm, 13.0cm, 0.7cm, [`handshake.rs` --- `bootstrap_vm`: la radice, le primitive, lo script di verifica])
-  #node(6.6cm, 1.6cm, 13.0cm, 0.7cm, [`base/` --- le 108 primitive di base, in tredici moduli], fill: paper)
+  #node(6.6cm, 1.6cm, 13.0cm, 0.7cm, [`base/` --- le 114 primitive di base, in tredici moduli], fill: paper)
   #node(4.9cm, 2.8cm, 9.6cm, 0.7cm, [`eval.rs` --- il valutatore])
   #node(11.6cm, 2.8cm, 3.0cm, 0.7cm, [`parser.rs`])
   #node(1.65cm, 4.0cm, 3.1cm, 0.7cm, [`environment.rs`])
@@ -1810,7 +1810,7 @@ pub fn call_callable<T>(func: &LispExp<T>, call_args: &[LispExp<T>],
 
 È il modo di chiamare qualcosa che si ha già in mano --- una lambda, una
 primitiva o un simbolo che nomina una funzione --- con argomenti già valutati.
-La usano `funcall`, `apply`, `mapcar`, `mapc` e l'editor quando richiama Lisp da
+La usano `funcall`, `apply`, `mapcar`, `mapc`, `sort` e l'editor quando richiama Lisp da
 Rust (hook, callback del minibuffer, lavori di sfondo). Rispetto a una chiamata
 del valutatore ha tre differenze: non registra un frame nel backtrace, non
 concede il permesso di sospendersi (un `yield` nel corpo è `YieldNotAllowed`),
@@ -2173,7 +2173,7 @@ Ne discende la tabella delle posizioni, verificata eseguendo l'interprete:
   [argomento di una chiamata, condizione, valore di un `let`], [`YieldNotAllowed`],
   [`dolist`, `dotimes`, `prog1`, `prog2`], [`YieldNotAllowed`],
   [`catch`, `unwind-protect`, `condition-case`], [`YieldNotAllowed`, che è un errore come gli altri: un gestore `error` di `condition-case` lo intercetta #rapporto("INT-10")],
-  [chiusura chiamata con `funcall`, `mapc`, `mapcar` (`call_callable`)], [`YieldNotAllowed`],
+  [chiusura chiamata con `funcall`, `mapc`, `mapcar`, `sort` (`call_callable`)], [`YieldNotAllowed`],
   [fuori da una fiber], [`YieldNotAllowed`],
 )
 
@@ -2571,11 +2571,11 @@ impl<T: LispContext> Registry<'_, T> {
   [`functions`], [8], [`funcall`, `eval`, `eval-string`, `eval-string-safe`, `throw`, `signal`, `function-doc`, `variable-doc`],
   [`inspect`], [6], [`boundp`, `symbol-value`, `function-arglist`, `all-functions`, `all-macros`, `all-variables`],
   [`json`], [2], [`json-parse-string`, `json-serialize`],
-  [`lists`], [22], [`car`, `cdr`, `cons`, `list`, `nth`, `nthcdr`, `last`, `length`, `append`, `reverse`, `member`, `memq`, `assoc`, `assq`, `elt`, `mapcar`, `mapc`, `apply`, `identity`, `add-to-list`, `append-to-list`, `remove-from-list`],
+  [`lists`], [23], [`car`, `cdr`, `cons`, `list`, `nth`, `nthcdr`, `last`, `length`, `append`, `reverse`, `sort`, `member`, `memq`, `assoc`, `assq`, `elt`, `mapcar`, `mapc`, `apply`, `identity`, `add-to-list`, `append-to-list`, `remove-from-list`],
   [`math`], [10], [`+`, `-`, `*`, `/`, `mod`, `%`, `abs`, `floor`, `1+`, `1-`],
   [`predicates`], [14], [`eq`, `eql`, `equal`, `null`, `not`, `consp`, `listp`, `stringp`, `numberp`, `symbolp`, `functionp`, `vectorp`, `zerop`, `atom`],
   [`readable`], [3], [`read`, `prin1-to-string`, `readablep`],
-  [`strings`], [14], [`concat`, `substring`, `string=`, `string<`, `string-diff`, `upcase`, `downcase`, `string-trim`, `string-trim-left`, `string-trim-right`, `format`, `make-string`, `number-to-string`, `string-to-number`, `symbol-name`, `intern`, `split-string`],
+  [`strings`], [18], [`concat`, `string-join`, `substring`, `string=`, `string<`, `string-diff`, `upcase`, `downcase`, `string-trim`, `string-trim-left`, `string-trim-right`, `format`, `make-string`, `number-to-string`, `string-to-number`, `symbol-name`, `intern`, `split-string`],
   [`symbols`], [2], [`put`, `get`],
 )
 
@@ -2620,6 +2620,7 @@ Le funzioni di aiuto leggono gli argomenti in modo uniforme:
   [`car`, `cdr`], [Su `nil` restituiscono `nil`; su una lista puntata `cdr` restituisce la coda.],
   [`nth`, `elt`], [Indice fuori dai limiti o negativo: `nil`. `elt` funziona anche su vettori e stringhe.],
   [`length`, `reverse`], [Liste, vettori e stringhe (in caratteri).],
+  [`(sort SEQUENZA PREDICATO)`], [Restituisce una nuova lista propria o un nuovo vettore. Il predicato indica se il primo elemento precede strettamente il secondo. Il merge sort iterativo conserva l'ordine dei pari e usa spazio lineare. Un simbolo viene risolto una volta. Ogni elemento e ogni confronto costano un'unità di carburante, oltre al costo del predicato. Gli errori e le uscite non locali interrompono subito l'ordinamento.],
   [`append`], [Concatena; l'ultimo argomento diventa la coda così com'è.],
   [`mapcar`, `mapc`, `apply`], [Accettano una lambda, una primitiva o un simbolo che nomina una funzione; chiamano con `call_callable`. `mapcar` e `mapc` scorrono anche un vettore.],
   [`aref`, `vector-set`], [Un indice che non è un intero dentro il vettore segnala `args-out-of-range` con dati `(VETTORE INDICE)`; `elt` invece restituisce `nil`. `vector-set` restituisce una copia.],
@@ -2687,6 +2688,7 @@ codice da Emacs deve conoscerle.
   [Condizioni], [Nessuna gerarchia né `define-error`; `error` e `t` intercettano qualunque errore.], [Gerarchie dichiarate.],
   [`format` con `%S`], [Come `%s`: `(format "%S" "a")` vale `"a"`.], [Stampa leggibile: le virgolette restano.],
   [`eval-string`], [Valuta solo la prima espressione.], [(non esiste; si usa `read` + `eval`)],
+  [`(sort seq pred)`], [Conserva la sequenza originale.], [La forma tradizionale a due argomenti può modificare la sequenza.],
   [`add-to-list`], [Accetta più elementi, nessun `APPEND`; scrive nell'ambiente del chiamante.], [Un elemento, poi `APPEND` e `COMPARE-FN`; aggiorna il simbolo globale.],
   [Espressioni regolari], [Sintassi del crate `regex` di Rust (`(...)`), senza lookaround.], [Sintassi Emacs (`\(...\)`).],
   [Macro], [Niente `gensym`, niente docstring; espanse a ogni valutazione.], [`gensym`, docstring, espansione memorizzata dal compilatore.],
