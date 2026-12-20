@@ -122,7 +122,11 @@ mod tests {
                 let doc = LispExp::string("original doc".into());
                 env.put_property(name, crate::VARIABLE_DOCUMENTATION, doc.clone());
                 let source = template.replace("NAME", name);
-                assert_eq!(eval_str(&source, env.clone()).unwrap_err(), error, "{source}");
+                assert_eq!(
+                    eval_str(&source, env.clone()).unwrap_err(),
+                    error,
+                    "{source}"
+                );
                 assert_eq!(env.get_variable(name), initial, "{source}");
                 assert_eq!(
                     env.get_variable("touched"),
@@ -178,14 +182,20 @@ mod tests {
 
     #[test]
     fn defvar_rejects_reserved_bindings() {
-        for source in ["(defvar NAME)", "(defvar NAME (setq touched 1) \"new doc\")"] {
+        for source in [
+            "(defvar NAME)",
+            "(defvar NAME (setq touched 1) \"new doc\")",
+        ] {
             assert_reserved_binding_rejected(source, EvalError::DefvarNameMustBeASymbol);
         }
     }
 
     #[test]
     fn defconst_rejects_reserved_bindings() {
-        for source in ["(defconst NAME)", "(defconst NAME (setq touched 1) \"new doc\")"] {
+        for source in [
+            "(defconst NAME)",
+            "(defconst NAME (setq touched 1) \"new doc\")",
+        ] {
             assert_reserved_binding_rejected(source, EvalError::DefvarNameMustBeASymbol);
         }
     }

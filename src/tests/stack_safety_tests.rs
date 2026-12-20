@@ -33,10 +33,7 @@ fn environment() -> Arc<Env<Host>> {
     env
 }
 
-fn eval_source(
-    source: &str,
-    env: Arc<Env<Host>>,
-) -> Result<LispExp<Host>, EvalError<Host>> {
+fn eval_source(source: &str, env: Arc<Env<Host>>) -> Result<LispExp<Host>, EvalError<Host>> {
     let form = Parser::new(source)
         .next::<Host>()
         .expect("parse test expression");
@@ -51,7 +48,10 @@ fn conditions_match_nested_symbols_and_wildcards() {
     ]);
 
     assert!(condition_matches(&conditions, &symbol("unbound-variable")));
-    assert!(!condition_matches(&conditions, &symbol("undefined-function")));
+    assert!(!condition_matches(
+        &conditions,
+        &symbol("undefined-function")
+    ));
     assert!(condition_matches(&symbol("t"), &symbol("anything")));
     assert!(condition_matches(&symbol("error"), &symbol("anything")));
     assert!(!condition_matches(
@@ -98,7 +98,8 @@ fn backquote_two_levels_delay_unquotes_and_splices() {
             ,(list ,@(list (setq n (+ n 1))))
             ,@(list (setq n (+ n 100))))",
         env.clone(),
-    ).expect("expand outer backquote");
+    )
+    .expect("expand outer backquote");
     assert_eq!(env.get_variable("n"), Some(LispExp::number(2.0)));
     assert_eq!(
         Ok(first.clone()),
@@ -122,12 +123,20 @@ fn backquote_three_levels_expand_at_the_matching_depth() {
     let mut result = Parser::new(
         "```(,(setq n (+ n 100)) ,,(setq n (+ n 10))
              ,,,(setq n (+ n 1)) ,@(list (setq n (+ n 1000))))",
-    ).next::<Host>().expect("parse nested backquotes");
+    )
+    .next::<Host>()
+    .expect("parse nested backquotes");
     for (expected_n, expected) in [
-        (1.0, "'``(,(setq n (+ n 100)) ,,(setq n (+ n 10))
-                    ,,1 ,@(list (setq n (+ n 1000))))"),
-        (11.0, "'`(,(setq n (+ n 100)) ,11 ,1
-                    ,@(list (setq n (+ n 1000))))"),
+        (
+            1.0,
+            "'``(,(setq n (+ n 100)) ,,(setq n (+ n 10))
+                    ,,1 ,@(list (setq n (+ n 1000))))",
+        ),
+        (
+            11.0,
+            "'`(,(setq n (+ n 100)) ,11 ,1
+                    ,@(list (setq n (+ n 1000))))",
+        ),
         (1111.0, "'(111 11 1 1111)"),
     ] {
         result = eval(&result, env.clone(), &Host).expect("expand next backquote");
@@ -161,20 +170,11 @@ fn backquote_depth_reaches_vectors_maps_and_dotted_tails() {
 #[test]
 fn spliced_values_are_not_expanded_again() {
     let env = environment();
-    let item = LispExp::form(vec![
-        symbol("unquote"),
-        symbol("must-not-be-evaluated"),
-    ]);
-    env.set_variable(
-        "items".into(),
-        LispExp::proper_list(vec![item.clone()]),
-    );
+    let item = LispExp::form(vec![symbol("unquote"), symbol("must-not-be-evaluated")]);
+    env.set_variable("items".into(), LispExp::proper_list(vec![item.clone()]));
 
     assert_eq!(
-        eval_source(
-            "(backquote (head (unquote-splicing items) tail))",
-            env,
-        ),
+        eval_source("(backquote (head (unquote-splicing items) tail))", env,),
         Ok(LispExp::proper_list(vec![
             symbol("head"),
             item,
@@ -200,10 +200,7 @@ fn splices_accept_syntax_values_returned_by_native_functions() {
     );
 
     assert_eq!(
-        eval_source(
-            "(backquote (1 (unquote-splicing (host-items)) 4))",
-            env,
-        ),
+        eval_source("(backquote (1 (unquote-splicing (host-items)) 4))", env,),
         Ok(LispExp::proper_list(vec![
             LispExp::number(1.0),
             LispExp::number(2.0),
@@ -265,30 +262,27 @@ fn backquote_orders_cons_splices_tails_and_map_values() {
            ,(setq n (+ n 1)))",
         env.clone(),
     );
-    assert_eq!(
-        result,
-        eval_source("'((1 2 . {a 3 z 4}) 5)", env.clone()),
-    );
+    assert_eq!(result, eval_source("'((1 2 . {a 3 z 4}) 5)", env.clone()),);
     assert_eq!(env.get_variable("n"), Some(LispExp::number(5.0)));
 }
 
 #[test]
 fn backquote_preserves_cons_data_and_unquoted_values() {
     let env = environment();
-    let data = LispExp::proper_list(vec![
-        symbol("unquote"), symbol("must-not-be-evaluated"),
-    ]);
+    let data = LispExp::proper_list(vec![symbol("unquote"), symbol("must-not-be-evaluated")]);
     let syntax = LispExp::form(vec![
-        symbol("unquote-splicing"), symbol("must-not-be-evaluated"),
+        symbol("unquote-splicing"),
+        symbol("must-not-be-evaluated"),
     ]);
     env.set_variable("data".into(), data.clone());
     env.set_variable("syntax".into(), syntax.clone());
     assert_eq!(
         eval_source("`(,data {value ,syntax} . ,syntax)", env.clone()),
         Ok(LispExp::improper_list(
-            vec![data.clone(), LispExp::map(HashMap::from([
-                ("value".into(), syntax.clone()),
-            ]))],
+            vec![
+                data.clone(),
+                LispExp::map(HashMap::from([("value".into(), syntax.clone()),]))
+            ],
             syntax,
         )),
     );
@@ -322,10 +316,7 @@ fn backquote_rejects_improper_splice_values_without_losing_the_tail() {
     let env = environment();
     env.set_variable("n".into(), LispExp::number(0.0));
     assert_eq!(
-        eval_source(
-            "`(,(setq n 1) ,@'(2 . 3) ,(setq n 2))",
-            env.clone(),
-        ),
+        eval_source("`(,(setq n 1) ,@'(2 . 3) ,(setq n 2))", env.clone(),),
         Err(EvalError::WrongArgumentType {
             expected: "List".into(),
             got: LispExp::cons(LispExp::number(2.0), LispExp::number(3.0)),
@@ -362,21 +353,19 @@ impl Drop for ChildGuard {
 
 fn assert_deep_walk(case: &str) {
     let mut child = ChildGuard(
-        Command::new(
-            std::env::current_exe().expect("locate unit-test executable"),
-        )
-        .args([
-            "--exact",
-            PROBE_TEST,
-            "--ignored",
-            "--nocapture",
-            "--test-threads=1",
-        ])
-        .env(CASE_ENV, case)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start deep-walk probe"),
+        Command::new(std::env::current_exe().expect("locate unit-test executable"))
+            .args([
+                "--exact",
+                PROBE_TEST,
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CASE_ENV, case)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start deep-walk probe"),
     );
 
     let started = Instant::now();
@@ -394,10 +383,20 @@ fn assert_deep_walk(case: &str) {
 
     let mut stdout = String::new();
     let mut stderr = String::new();
-    child.0.stdout.take().unwrap()
-        .read_to_string(&mut stdout).unwrap();
-    child.0.stderr.take().unwrap()
-        .read_to_string(&mut stderr).unwrap();
+    child
+        .0
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut stdout)
+        .unwrap();
+    child
+        .0
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
 
     assert!(
         status.success(),
@@ -489,8 +488,7 @@ fn check_deep_backquote() {
     }
 
     let code = LispExp::form(vec![symbol("backquote"), template]);
-    let result = eval(&code, Env::new_root(), &Host)
-        .expect("expand deep backquote");
+    let result = eval(&code, Env::new_root(), &Host).expect("expand deep backquote");
     let mut cursor = &result;
 
     for index in (0..DEPTH).rev() {
@@ -519,9 +517,7 @@ fn check_deep_backquote() {
 }
 
 fn check_deep_nested_backquote() {
-    let mut template = LispExp::form(vec![
-        symbol("unquote"), symbol("must-not-be-evaluated"),
-    ]);
+    let mut template = LispExp::form(vec![symbol("unquote"), symbol("must-not-be-evaluated")]);
     for _ in 0..DEPTH {
         template = LispExp::form(vec![symbol("backquote"), template]);
     }
@@ -529,15 +525,20 @@ fn check_deep_nested_backquote() {
     let result = eval(&code, Env::new_root(), &Host).expect("expand nested backquotes");
     let mut cursor = &result;
     for _ in 0..DEPTH {
-        let LispExp::Cons(head) = cursor else { panic!("expected backquote") };
+        let LispExp::Cons(head) = cursor else {
+            panic!("expected backquote")
+        };
         assert_eq!(head.car, symbol("backquote"));
-        let LispExp::Cons(operand) = &head.cdr else { panic!("expected operand") };
+        let LispExp::Cons(operand) = &head.cdr else {
+            panic!("expected operand")
+        };
         assert!(operand.cdr.is_nil());
         cursor = &operand.car;
     }
-    assert_eq!(cursor, &LispExp::proper_list(vec![
-        symbol("unquote"), symbol("must-not-be-evaluated"),
-    ]));
+    assert_eq!(
+        cursor,
+        &LispExp::proper_list(vec![symbol("unquote"), symbol("must-not-be-evaluated"),])
+    );
 }
 
 fn check_deep_conditions() {
@@ -547,7 +548,10 @@ fn check_deep_conditions() {
     }
 
     assert!(condition_matches(&conditions, &symbol("unbound-variable")));
-    assert!(!condition_matches(&conditions, &symbol("undefined-function")));
+    assert!(!condition_matches(
+        &conditions,
+        &symbol("undefined-function")
+    ));
 
     let handler = LispExp::form(vec![conditions, LispExp::number(42.0)]);
     let code = LispExp::form(vec![
@@ -563,30 +567,25 @@ fn check_deep_conditions() {
     );
 }
 
-// RISP-26: these chains are built without trouble, but dropping them still
-// recurses once per link and overflows the probe's 2 MiB stack.  They stay
-// ignored until the memory model frees them iteratively.
+// RISP-26: atoms, closures and scopes are released by the same iterative
+// drain as lists, so dropping a deep chain of them does not recurse.
 
 #[test]
-#[ignore = "RISP-26: dropping a deep atom chain overflows the stack"]
 fn deep_atom_chain_is_freed_without_recursion() {
     assert_deep_walk("atom-chain");
 }
 
 #[test]
-#[ignore = "RISP-26: dropping a deep environment chain overflows the stack"]
 fn deep_env_chain_is_freed_without_recursion() {
     assert_deep_walk("env-chain");
 }
 
 #[test]
-#[ignore = "RISP-26: dropping a deep closure chain overflows the stack"]
 fn deep_closure_chain_is_freed_without_recursion() {
     assert_deep_walk("closure-chain");
 }
 
 #[test]
-#[ignore = "RISP-26: a program releasing a deep closure chain overflows"]
 fn program_releasing_a_deep_closure_chain_survives() {
     assert_deep_walk("lisp-closure-chain");
 }

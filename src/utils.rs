@@ -35,9 +35,7 @@ pub fn some_arguments<T: LispContext>(args: &[LispExp<T>]) -> Result<(), EvalErr
 
 /// Convert list data into executable forms, preserving quoted payloads.
 /// Visit lists and vectors iteratively; reject improper code lists.
-pub(super) fn data_to_form<T: LispContext>(
-    exp: &LispExp<T>,
-) -> Result<LispExp<T>, EvalError<T>> {
+pub(super) fn data_to_form<T: LispContext>(exp: &LispExp<T>) -> Result<LispExp<T>, EvalError<T>> {
     enum Task<'a, T: LispContext> {
         Visit(&'a LispExp<T>),
         FinishForm(usize),
@@ -74,9 +72,7 @@ pub(super) fn data_to_form<T: LispContext>(
                             LispExp::Symbol(name) if name.as_str() == "quote"
                         )
                     {
-                        converted.push(LispExp::form(
-                            items.into_iter().cloned().collect(),
-                        ));
+                        converted.push(LispExp::form(items.into_iter().cloned().collect()));
                         continue;
                     }
 
@@ -287,13 +283,18 @@ pub(super) fn condition_matches<T: LispContext>(
     }
 }
 
-/// Only these variants participate in this structural drain. Runtime-owned
-/// objects (atoms, closures, environments and continuations) keep their own
-/// lifetime behavior.
+/// Only these variants participate in the iterative drain: structural data,
+/// atoms and closures, whose scopes the drain also opens. Fibers, threads,
+/// native functions and continuations keep their own lifetime behavior.
 pub(crate) fn is_container<T: LispContext>(value: &LispExp<T>) -> bool {
     matches!(
         value,
-        LispExp::Cons(_) | LispExp::Form(_) | LispExp::Vector(_) | LispExp::Map(_)
+        LispExp::Cons(_)
+            | LispExp::Form(_)
+            | LispExp::Vector(_)
+            | LispExp::Map(_)
+            | LispExp::Atom(_)
+            | LispExp::Lambda(_)
     )
 }
 

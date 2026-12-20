@@ -96,12 +96,32 @@ pub enum LispExp<T: LispContext> {
 #[allow(unpredictable_function_pointer_comparisons)]
 impl<T: LispContext> PartialEq for LispExp<T> {
     fn eq(&self, other: &Self) -> bool {
+        match self.equal_visiting(other, || Ok::<(), std::convert::Infallible>(())) {
+            Ok(equal) => equal,
+            Err(never) => match never {},
+        }
+    }
+}
+
+// Primitives compare by function pointer, as `==` always has.
+#[allow(unpredictable_function_pointer_comparisons)]
+impl<T: LispContext> LispExp<T> {
+    /// Structural equality, as `==`, calling `visit` once for each pair of
+    /// nodes compared; an error from `visit` stops the comparison.
+    ///
+    /// `equal` and the list primitives charge one fuel unit per call.
+    pub(crate) fn equal_visiting<E>(
+        &self,
+        other: &Self,
+        mut visit: impl FnMut() -> Result<(), E>,
+    ) -> Result<bool, E> {
         use LispExp::*;
 
         let mut pending = Vec::new();
         let mut current = (self, other);
 
         loop {
+            visit()?;
             match current {
                 (Cons(a), Cons(b)) => {
                     if !Arc::ptr_eq(a, b) {
@@ -113,7 +133,7 @@ impl<T: LispContext> PartialEq for LispExp<T> {
 
                 (Form(a), Form(b)) | (Vector(a), Vector(b)) => {
                     if a.len() != b.len() {
-                        return false;
+                        return Ok(false);
                     }
 
                     pending.extend(a.iter().zip(b.iter()).rev());
@@ -121,12 +141,12 @@ impl<T: LispContext> PartialEq for LispExp<T> {
 
                 (Map(a), Map(b)) => {
                     if a.len() != b.len() {
-                        return false;
+                        return Ok(false);
                     }
 
                     for (key, value) in a.iter() {
                         let Some(other_value) = b.get(key) else {
-                            return false;
+                            return Ok(false);
                         };
 
                         pending.push((value, other_value));
@@ -135,58 +155,58 @@ impl<T: LispContext> PartialEq for LispExp<T> {
 
                 (Lambda(a), Lambda(b)) => {
                     if !Arc::ptr_eq(a, b) {
-                        return false;
+                        return Ok(false);
                     }
                 }
 
                 (Number(a), Number(b)) => {
                     if a != b {
-                        return false;
+                        return Ok(false);
                     }
                 }
 
                 (Symbol(a), Symbol(b)) | (String(a), String(b)) => {
                     if a != b {
-                        return false;
+                        return Ok(false);
                     }
                 }
 
                 (Atom(a), Atom(b)) => {
                     if a != b {
-                        return false;
+                        return Ok(false);
                     }
                 }
 
                 (Fiber(a), Fiber(b)) => {
                     if a != b {
-                        return false;
+                        return Ok(false);
                     }
                 }
 
                 (Primitive { pointer: a, .. }, Primitive { pointer: b, .. }) => {
                     if a != b {
-                        return false;
+                        return Ok(false);
                     }
                 }
 
                 (Native { callback: a, .. }, Native { callback: b, .. }) => {
                     if !Arc::ptr_eq(a, b) {
-                        return false;
+                        return Ok(false);
                     }
                 }
 
                 (ThreadHandle(a), ThreadHandle(b)) => {
                     if !Arc::ptr_eq(&a.0, &b.0) {
-                        return false;
+                        return Ok(false);
                     }
                 }
 
-                _ => return false,
+                _ => return Ok(false),
             }
 
             match pending.pop() {
                 Some(pair) => current = pair,
-                None => return true,
+                None => return Ok(true),
             }
         }
     }

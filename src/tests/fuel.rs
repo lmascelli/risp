@@ -203,9 +203,8 @@ mod tests {
                 let LispExp::Primitive { pointer, .. } = env.get_function(search).unwrap() else {
                     panic!("{search} is not a primitive");
                 };
-                let list = LispExp::proper_list(
-                    (1..=3).map(|n| LispExp::number(n as f64)).collect(),
-                );
+                let list =
+                    LispExp::proper_list((1..=3).map(|n| LispExp::number(n as f64)).collect());
                 let result = pointer(&[LispExp::number(needle as f64), list], env.clone(), &ctx);
                 if succeeds {
                     assert_eq!(result.unwrap().is_nil(), needle == 9, "{search}: {needle}");
@@ -242,7 +241,10 @@ mod tests {
                 let alist = LispExp::proper_list(
                     (1..=3)
                         .map(|n| {
-                            LispExp::cons(LispExp::number(n as f64), LispExp::number(n as f64 * 10.0))
+                            LispExp::cons(
+                                LispExp::number(n as f64),
+                                LispExp::number(n as f64 * 10.0),
+                            )
                         })
                         .collect(),
                 );
@@ -251,7 +253,10 @@ mod tests {
                     let expected = if key == 9 {
                         LispExp::nil()
                     } else {
-                        LispExp::cons(LispExp::number(key as f64), LispExp::number(key as f64 * 10.0))
+                        LispExp::cons(
+                            LispExp::number(key as f64),
+                            LispExp::number(key as f64 * 10.0),
+                        )
                     };
                     assert_eq!(result, Ok(expected), "{search}: {key}");
                 } else {
@@ -267,11 +272,12 @@ mod tests {
         }
     }
 
-        #[test]
-    fn string_join_charges_one_unit_per_string() {
+    #[test]
+    fn string_join_charges_each_string_and_each_byte_of_the_result() {
+        // Three elements, then the five bytes of "a-b-c".
         let strings = || ["a", "b", "c"].map(|s| LispExp::string(s.into())).to_vec();
         for sequence in [LispExp::proper_list(strings()), LispExp::vec(strings())] {
-            for (budget, succeeds) in [(3, true), (4, true), (2, false), (0, false)] {
+            for (budget, succeeds) in [(8, true), (9, true), (7, false), (3, false), (0, false)] {
                 let (env, ctx) = fuel_env(budget);
                 let _scope = ctx.fuel.begin();
                 let LispExp::Primitive { pointer, .. } = env.get_function("string-join").unwrap()
@@ -341,17 +347,19 @@ mod tests {
     }
 
     #[test]
-    fn make_string_charges_each_character_before_allocating() {
-        for (count, budget) in [(4, 4), (4, 5), (5, 4), (0, 0), (1, 0)] {
+    fn make_string_charges_each_byte_before_allocating() {
+        // "é" is two bytes in UTF-8: the result costs two units a character.
+        for (count, budget) in [(4, 8), (4, 9), (4, 7), (5, 8), (0, 0), (1, 1)] {
             let (env, ctx) = fuel_env(budget);
             let _scope = ctx.fuel.begin();
             let make_string = primitive(&env, "make-string");
             let args = [LispExp::number(count as f64), LispExp::string("é".into())];
             let result = make_string(&args, env, &ctx);
-            if budget >= count {
+            let bytes = 2 * count;
+            if budget >= bytes {
                 assert_eq!(result, Ok(LispExp::string("é".repeat(count as usize))));
                 assert_eq!(
-                    ctx.fuel.consume(budget - count),
+                    ctx.fuel.consume(budget - bytes),
                     Ok(()),
                     "{count}: {budget}"
                 );
@@ -366,7 +374,7 @@ mod tests {
 
     #[test]
     fn make_string_past_u32_costs_its_full_count() {
-        // u32::MAX units pay for u32::MAX characters and not one more: the
+        // u32::MAX units pay for u32::MAX bytes and not one more: the
         // count is not saturated into a charge the budget can pay.
         let (env, ctx) = fuel_env(u32::MAX);
         let _scope = ctx.fuel.begin();
@@ -669,5 +677,87 @@ mod tests {
         );
 
         assert_eq!(result, Ok(LispExp::number(6.0)));
+    }
+
+    /// Check that calling the primitive `name` costs exactly `units`: it
+    /// succeeds with that budget, leaving nothing, and runs out with one less.
+    fn assert_costs(name: &str, args: &[LispExp<FuelCtx>], units: u32) {
+        let (env, ctx) = fuel_env(units);
+        let _scope = ctx.fuel.begin();
+        let result = primitive(&env, name)(args, env.clone(), &ctx);
+        assert!(result.is_ok(), "{name} with {units}: {result:?}");
+        assert_eq!(ctx.fuel.consume(1), Err(Exhausted), "{name} left fuel");
+        if units > 0 {
+            let (env, ctx) = fuel_env(units - 1);
+            let _scope = ctx.fuel.begin();
+            let result = primitive(&env, name)(args, env.clone(), &ctx);
+            assert_eq!(
+                result,
+                Err(EvalError::OutOfFuel),
+                "{name} with {}",
+                units - 1
+            );
+        }
+    }
+
+    fn list(items: &[f64]) -> LispExp<FuelCtx> {
+        LispExp::proper_list(items.iter().map(|&n| LispExp::number(n)).collect())
+    }
+
+    fn text(s: &str) -> LispExp<FuelCtx> {
+        LispExp::string(s.into())
+    }
+
+    #[test]
+    fn equal_charges_one_unit_per_node_compared() {
+        assert_costs("equal", &[LispExp::number(1.0), LispExp::number(1.0)], 1);
+        assert_costs("equal", &[LispExp::number(1.0), LispExp::number(2.0)], 1);
+        // Two cells, two elements and the final nils.
+        assert_costs("equal", &[list(&[1.0, 2.0]), list(&[1.0, 2.0])], 5);
+        // The comparison stops at the first difference.
+        assert_costs("equal", &[list(&[9.0, 2.0]), list(&[1.0, 2.0])], 2);
+        // A list of a thousand elements is not one unit.
+        let long: Vec<f64> = (0..1000).map(f64::from).collect();
+        assert_costs("equal", &[list(&long), list(&long)], 2001);
+    }
+
+    #[test]
+    fn member_and_assoc_pay_for_each_comparison_memq_one_unit_a_cell() {
+        let nested = |n: f64| list(&[n, n]);
+        let items = LispExp::proper_list(vec![nested(1.0), nested(2.0)]);
+        // (1 1) against (2 2) stops at the first element, after 2 units;
+        // (2 2) against (2 2) costs 5.
+        assert_costs("member", &[nested(2.0), items.clone()], 2 + 5);
+        assert_costs("memq", &[nested(2.0), items], 2);
+        let alist = LispExp::proper_list(vec![
+            LispExp::cons(nested(1.0), LispExp::nil()),
+            LispExp::number(0.0),
+            LispExp::cons(nested(2.0), LispExp::nil()),
+        ]);
+        // A key that differs, an entry that is not a pair, a match.
+        assert_costs("assoc", &[nested(2.0), alist.clone()], 2 + 1 + 5);
+        assert_costs("assq", &[nested(2.0), alist], 3);
+    }
+
+    #[test]
+    fn string_primitives_charge_the_bytes_they_receive() {
+        assert_costs("concat", &[text("ab"), text("é")], 4);
+        assert_costs("concat", &[], 0);
+        assert_costs("string=", &[text("abc"), text("ab")], 5);
+        assert_costs("string<", &[text("abc"), text("ab")], 5);
+        assert_costs("string-diff", &[text("abc"), text("ab")], 5);
+        assert_costs("substring", &[text("hello"), LispExp::number(1.0)], 5);
+        assert_costs("upcase", &[text("abc")], 3);
+        assert_costs("downcase", &[text("ÀB")], 3);
+        assert_costs("string-trim", &[text(" a ")], 3);
+        assert_costs("string-trim-left", &[text(" a ")], 3);
+        assert_costs("string-trim-right", &[text(" a ")], 3);
+        assert_costs("split-string", &[text("a b")], 3);
+        assert_costs("split-string", &[text("a,b"), text(",")], 4);
+        assert_costs("string-to-number", &[text(" 42 ")], 4);
+        assert_costs("intern", &[text("foo")], 3);
+        assert_costs("symbol-name", &[LispExp::symbol("foo".into())], 3);
+        // format pays for its result: "x=12" is four bytes.
+        assert_costs("format", &[text("x=%d"), LispExp::number(12.0)], 4);
     }
 }

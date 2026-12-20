@@ -55,6 +55,8 @@ pub(super) enum Token {
     LBracket,
     RBracket,
     Quote,
+    /// `#'`: reads the next expression as `(function EXP)`.
+    SharpQuote,
     BackQuote,
     Comma,
     CommaAt,
@@ -221,10 +223,7 @@ pub fn form_to_data<T: LispContext>(exp: &LispExp<T>) -> LispExp<T> {
         FinishMap(Vec<String>),
     }
 
-    if !matches!(
-        exp,
-        LispExp::Form(_) | LispExp::Vector(_) | LispExp::Map(_)
-    ) {
+    if !matches!(exp, LispExp::Form(_) | LispExp::Vector(_) | LispExp::Map(_)) {
         return exp.clone();
     }
 
@@ -269,9 +268,7 @@ pub fn form_to_data<T: LispContext>(exp: &LispExp<T>) -> LispExp<T> {
 
             Task::FinishMap(keys) => {
                 let values = converted.split_off(converted.len() - keys.len());
-                converted.push(LispExp::map(
-                    keys.into_iter().zip(values).collect(),
-                ));
+                converted.push(LispExp::map(keys.into_iter().zip(values).collect()));
             }
         }
     }
@@ -286,6 +283,22 @@ pub(crate) fn reads_as_symbol(name: &str) -> bool {
     let mut parser = Parser::new(name);
     matches!(parser.next_token(), Ok(Some(Token::Symbol(read))) if read == name)
         && matches!(parser.next_token(), Ok(None))
+}
+
+/// The number `text` spells, when the reader would read it as one number.
+///
+/// Runs the lexer only, so it shares the reader's grammar: finite values
+/// only, and nothing but whitespace around the number. A `;` would start a
+/// comment for the reader, but here it is other text.
+pub(crate) fn read_number(text: &str) -> Option<f64> {
+    if text.contains(';') {
+        return None;
+    }
+    let mut parser = Parser::new(text);
+    match (parser.next_token(), parser.next_token()) {
+        (Ok(Some(Token::Number(number))), Ok(None)) => Some(number),
+        _ => None,
+    }
 }
 
 impl<'source> Parser<'source> {
@@ -346,8 +359,20 @@ impl<'source> Parser<'source> {
         while let Some(&c) = self.source.peek() {
             if matches!(
                 c,
-                ' ' | '\t' | '\n' | '\r' | '(' | ')' | '[' | ']' | '{' | '}' | ';'
-                    | '"' | '\'' | '`' | ','
+                ' ' | '\t'
+                    | '\n'
+                    | '\r'
+                    | '('
+                    | ')'
+                    | '['
+                    | ']'
+                    | '{'
+                    | '}'
+                    | ';'
+                    | '"'
+                    | '\''
+                    | '`'
+                    | ','
             ) {
                 break;
             }
@@ -488,6 +513,13 @@ impl<'source> Parser<'source> {
                         self.lexer_state = ParserLexerState::Default;
                         self.source.next();
                         return Ok(Some(Token::Symbol(token_string)));
+                    }
+                    '\'' if self.token == "#" => {
+                        // A lone # before a quote is the #' prefix, not a symbol.
+                        self.token.clear();
+                        self.lexer_state = ParserLexerState::Default;
+                        self.source.next();
+                        return Ok(Some(Token::SharpQuote));
                     }
                     '(' | '[' | '{' | ')' | ']' | '}' | '"' | '\'' | '`' | ',' => {
                         let mut token_string = String::new();
@@ -792,9 +824,7 @@ impl<'source> Parser<'source> {
             ParserLexerState::InNumber | ParserLexerState::InNumberAfterDot => {
                 let mut token_string = String::new();
                 core::mem::swap(&mut token_string, &mut self.token);
-                if let Some(number) =
-                    token_string.parse::<f64>().ok().filter(|n| n.is_finite())
-                {
+                if let Some(number) = token_string.parse::<f64>().ok().filter(|n| n.is_finite()) {
                     self.lexer_state = ParserLexerState::Default;
                     self.source.next();
                     return Ok(Some(Token::Number(number)));
@@ -965,6 +995,7 @@ impl<'source> Parser<'source> {
                 | Token::LSquared
                 | Token::LBracket
                 | Token::Quote
+                | Token::SharpQuote
                 | Token::BackQuote
                 | Token::Comma
                 | Token::CommaAt => {
@@ -987,6 +1018,7 @@ impl<'source> Parser<'source> {
                         },
 
                         Token::Quote => Kind::Prefix("quote"),
+                        Token::SharpQuote => Kind::Prefix("function"),
                         Token::BackQuote => Kind::Prefix("backquote"),
                         Token::Comma => Kind::Prefix("unquote"),
                         Token::CommaAt => Kind::Prefix("unquote-splicing"),

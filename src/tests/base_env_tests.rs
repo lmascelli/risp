@@ -30,6 +30,33 @@ mod tests {
     // Lists: dotted pairs, append, out-of-range access
 
     #[test]
+    fn sharp_quote_names_a_function_or_makes_a_closure() {
+        assert_eq!(eval_ok("(mapcar #'car '((1) (2)))"), eval_ok("'(1 2)"));
+        assert_eq!(eval_ok("(funcall #'(lambda (x) (* x 2)) 3)"), eval_ok("6"));
+        // The closure captures the lexical environment, as lambda does.
+        assert_eq!(
+            eval_ok("(let ((n 5)) (funcall #'(lambda () n)))"),
+            eval_ok("5")
+        );
+        assert_eq!(eval_ok("(function car)"), eval_ok("'car"));
+        assert_eq!(eval_ok("(function (a b))"), eval_ok("'(a b)"));
+        assert!(matches!(
+            eval_err("(function)"),
+            EvalError::WrongNumberOfArguments {
+                expected: 1,
+                got: 0
+            }
+        ));
+        assert!(matches!(
+            eval_err("(function a b)"),
+            EvalError::WrongNumberOfArguments {
+                expected: 1,
+                got: 2
+            }
+        ));
+    }
+
+    #[test]
     fn car_and_cdr_work_on_a_dotted_pair() {
         assert_eq!(eval_ok("(car (cons 1 2))"), LispExp::number(1.0));
         assert_eq!(eval_ok("(cdr (cons 1 2))"), LispExp::number(2.0));
@@ -268,11 +295,13 @@ mod tests {
     #[test]
     fn macro_arguments_are_nested_data_without_evaluation() {
         assert_eq!(
-            eval_ok("\
+            eval_ok(
+                "\
                 (defmacro nested-tail (form)
                   (list 'quote (cdr (car (cdr form)))))
                 (nested-tail (never-called (also-never-called unbound 42)))
-            "),
+            "
+            ),
             eval_ok("'(unbound 42)")
         );
     }
@@ -281,11 +310,13 @@ mod tests {
     fn macro_arguments_preserve_quote_and_dotted_payloads() {
         for argument in ["'(a . b)", "(quote (a . b))"] {
             assert_eq!(
-                eval_ok(&format!("\
+                eval_ok(&format!(
+                    "\
                     (defmacro inspect-quote (form)
                       (list 'quote (list (car form) (car (cdr form)))))
                     (inspect-quote {argument})
-                ")),
+                "
+                )),
                 eval_ok("'(quote (a . b))")
             );
         }
@@ -300,7 +331,10 @@ mod tests {
         ";
         for (arguments, expected) in [
             ("(required unbound)", "'(required nil nil nil)"),
-            ("(required unbound) (optional unbound)", "'(required optional nil nil)"),
+            (
+                "(required unbound) (optional unbound)",
+                "'(required optional nil nil)",
+            ),
             (
                 "(required unbound) (optional unbound) (first-rest unbound) (second-rest unbound)",
                 "'(required optional first-rest second-rest)",
@@ -316,12 +350,14 @@ mod tests {
     #[test]
     fn macro_destructured_expansion_runs_in_the_caller() {
         assert_eq!(
-            eval_ok("\
+            eval_ok(
+                "\
                 (let ((x 100))
                   (defmacro add-captured (form)
                     (list '+ x (car (cdr form))))
                   (let ((x 7)) (add-captured (ignored (+ x 1)))))
-            "),
+            "
+            ),
             LispExp::number(108.0)
         );
     }
@@ -329,12 +365,14 @@ mod tests {
     #[test]
     fn macro_generated_functions_accept_empty_parameter_lists() {
         assert_eq!(
-            eval_ok("\
+            eval_ok(
+                "\
                 (defmacro define-command (name params &rest body)
                   `(defun ,name ,params ,@body))
                 (define-command answer () 42)
                 (answer)
-            "),
+            "
+            ),
             LispExp::number(42.0)
         );
     }
@@ -342,11 +380,13 @@ mod tests {
     #[test]
     fn macro_generated_lambdas_accept_empty_parameter_lists() {
         assert_eq!(
-            eval_ok("\
+            eval_ok(
+                "\
                 (defmacro make-function (params &rest body)
                   `(lambda ,params ,@body))
                 (funcall (make-function () 42))
-            "),
+            "
+            ),
             LispExp::number(42.0)
         );
     }
@@ -354,12 +394,14 @@ mod tests {
     #[test]
     fn macro_generated_macros_accept_empty_parameter_lists() {
         assert_eq!(
-            eval_ok("\
+            eval_ok(
+                "\
                 (defmacro define-macro (name params &rest body)
                   `(defmacro ,name ,params ,@body))
                 (define-macro answer () 42)
                 (answer)
-            "),
+            "
+            ),
             LispExp::number(42.0)
         );
     }
@@ -458,30 +500,84 @@ mod tests {
         );
     }
 
-    #[test]
-    fn substring_start_after_end_is_a_runtime_error() {
-        assert!(matches!(
-            eval_err("(substring \"hi\" 1 0)"),
-            EvalError::RuntimeMessage(_)
-        ));
+    /// The condition symbol and data a failed evaluation signals.
+    fn signal_of(source: &str) -> (String, LispExp<()>) {
+        match eval_err(source) {
+            EvalError::Signal {
+                symbol: LispExp::Symbol(symbol),
+                data,
+            } => (symbol.to_string(), data),
+            other => panic!("`{source}` did not signal: {other:?}"),
+        }
     }
 
     #[test]
-    fn substring_cuts_by_characters_as_the_vector_of_chars_did() {
-        // The previous implementation, kept as the reference.
+    fn substring_follows_the_emacs_contract() {
+        // RISP-24: integer indices inside the string, as in Emacs; nil is
+        // the default; negative indices count from the end.
+        for (source, expected) in [
+            (r#"(substring "hello" 1 3)"#, "el"),
+            (r#"(substring "hello" 0 5)"#, "hello"),
+            (r#"(substring "hello" 5)"#, ""),
+            (r#"(substring "hello" -5)"#, "hello"),
+            (r#"(substring "hello" nil 2)"#, "he"),
+            (r#"(substring "hello" 2 nil)"#, "llo"),
+            (r#"(substring "hello" 2.0 4.0)"#, "ll"),
+            (r#"(substring "héllo" 1 2)"#, "é"),
+        ] {
+            assert_eq!(
+                eval_ok(source),
+                LispExp::string(expected.into()),
+                "{source}"
+            );
+        }
+        for (source, data) in [
+            (r#"(substring "hello" 2 99)"#, r#"'("hello" 2 99)"#),
+            (r#"(substring "hello" 6)"#, r#"'("hello" 6 nil)"#),
+            (r#"(substring "hello" -6)"#, r#"'("hello" -6 nil)"#),
+            (r#"(substring "hi" 1 0)"#, r#"'("hi" 1 0)"#),
+            (r#"(substring "hello" -1 1)"#, r#"'("hello" -1 1)"#),
+        ] {
+            assert_eq!(
+                signal_of(source),
+                ("args-out-of-range".into(), eval_ok(data)),
+                "{source}"
+            );
+        }
+        for (source, index) in [
+            (r#"(substring "hello" 1.7 3)"#, "1.7"),
+            (r#"(substring "hello" 1 3.2)"#, "3.2"),
+            (r#"(substring "hello" -0.5)"#, "-0.5"),
+        ] {
+            assert_eq!(
+                signal_of(source),
+                (
+                    "wrong-type-argument".into(),
+                    eval_ok(&format!("'(integerp {index})"))
+                ),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn substring_cuts_by_characters_as_a_vector_of_chars_would() {
+        // A vector of characters, the simplest correct cut, as the reference.
         fn reference(s: &str, start: Option<f64>, end: Option<f64>) -> Option<String> {
             let chars: Vec<char> = s.chars().collect();
-            let len = chars.len() as i64;
-            let normalize = |i: i64| if i < 0 { (len + i).max(0) } else { i.min(len) };
-            let start = start.map_or(0, |n| normalize(n as i64));
-            let end = end.map_or(len, |n| normalize(n as i64));
-            (start <= end).then(|| chars[start as usize..end as usize].iter().collect())
+            let len = chars.len() as f64;
+            let normalize = |i: f64| if i < 0.0 { len + i } else { i };
+            let start = start.map_or(0.0, normalize);
+            let end = end.map_or(len, normalize);
+            (0.0 <= start && start <= end && end <= len)
+                .then(|| chars[start as usize..end as usize].iter().collect())
         }
         let env = env_with_primitives();
         let Some(LispExp::Primitive { pointer, .. }) = env.get_function("substring") else {
             panic!("substring is not a primitive");
         };
-        let mut indices = vec![-1.5, -0.5, 0.5, 3.7, 1e20, -1e20, f64::NAN];
+        // Integer indices only: the others are refused before cutting.
+        let mut indices = vec![1e20, -1e20];
         indices.extend((-9..=9).map(f64::from));
         for text in ["", "hello", "héllo", "a😀b€", "ééé"] {
             let string = LispExp::string(text.into());
@@ -504,7 +600,11 @@ mod tests {
                         "{text:?} {start:?} {end:?}"
                     ),
                     None => assert!(
-                        matches!(got, Err(EvalError::RuntimeMessage(_))),
+                        matches!(
+                            &got,
+                            Err(EvalError::Signal { symbol: LispExp::Symbol(name), .. })
+                                if name.as_str() == "args-out-of-range"
+                        ),
                         "{text:?} {start:?} {end:?}: {got:?}"
                     ),
                 }
@@ -557,12 +657,18 @@ mod tests {
             eval_ok("(string-trim \" \\t a  b \\n\")"),
             LispExp::string("a  b".into())
         );
-        assert_eq!(eval_ok("(string-trim \"ab\")"), LispExp::string("ab".into()));
+        assert_eq!(
+            eval_ok("(string-trim \"ab\")"),
+            LispExp::string("ab".into())
+        );
     }
 
     #[test]
     fn string_trim_of_nothing_but_whitespace_is_empty() {
-        assert_eq!(eval_ok("(string-trim \"  \\t\\n \")"), LispExp::string("".into()));
+        assert_eq!(
+            eval_ok("(string-trim \"  \\t\\n \")"),
+            LispExp::string("".into())
+        );
         assert_eq!(eval_ok("(string-trim \"\")"), LispExp::string("".into()));
     }
 
@@ -774,6 +880,33 @@ mod tests {
         );
     }
 
+    #[test]
+    fn string_to_number_reads_what_the_reader_reads() {
+        // RISP-24: the reader's grammar for finite numbers; anything else is 0.
+        for (text, expected) in [
+            ("42", 42.0),
+            ("-3", -3.0),
+            ("+5", 5.0),
+            (".5", 0.5),
+            ("5.", 5.0),
+            ("1e3", 1000.0),
+            ("2.5E-3", 0.0025),
+            ("  12  ", 12.0),
+            ("\t7\n", 7.0),
+            ("1e-400", 0.0),
+        ] {
+            let source = format!("(string-to-number \"{text}\")");
+            assert_eq!(eval_ok(&source), LispExp::number(expected), "{source}");
+        }
+        for text in [
+            "inf", "-inf", "infinity", "NaN", "nan", "1e309", "12abc", "1 2", "1.2.3", "..5", "1e",
+            "+", "", "(1)", "12 ;x", "0x10",
+        ] {
+            let source = format!("(string-to-number \"{text}\")");
+            assert_eq!(eval_ok(&source), LispExp::number(0.0), "{source}");
+        }
+    }
+
     // Calling conventions: funcall vs. apply/mapcar symbol resolution
 
     #[test]
@@ -786,14 +919,16 @@ mod tests {
         ] {
             assert_eq!(
                 eval_str(
-                    &format!("\
+                    &format!(
+                        "\
                         (setq heads 0 n 0)
                         (setq result {call}
                           (progn (setq n (+ n 1)) n)
                           (progn (setq n (+ n 1)) n)
                           'unbound '(missing-function) 'nil))
                         (list result heads n)
-                    "),
+                    "
+                    ),
                     env.clone(),
                 ),
                 Ok(eval_ok("'((1 2 unbound (missing-function) nil) 1 2)")),
@@ -882,16 +1017,16 @@ mod tests {
                 "((1) (1) (2) (3))",
             ),
         ] {
-            for (primitive, expected) in [
-                ("add-to-list", prepended),
-                ("append-to-list", appended),
-            ] {
+            for (primitive, expected) in [("add-to-list", prepended), ("append-to-list", appended)]
+            {
                 assert_eq!(
-                    eval_ok(&format!("\
+                    eval_ok(&format!(
+                        "\
                         (setq items {initial})
                         (list ({primitive} 'items {arguments}) items
                               ({primitive} 'items {arguments}) items)
-                    ")),
+                    "
+                    )),
                     eval_ok(&format!("'(items {expected} items {expected})")),
                     "{primitive}: {initial}, {arguments}"
                 );
@@ -922,10 +1057,12 @@ mod tests {
     fn list_mutations_update_global_binding_and_return_symbol() {
         for (primitive, expected) in LIST_MUTATION_CASES {
             assert_eq!(
-                eval_ok(&format!("\
+                eval_ok(&format!(
+                    "\
                     (setq items '(1 2 3 2))
                     (list ({primitive} 'items 2 3 4 5) items)
-                ")),
+                "
+                )),
                 eval_ok(&format!("'(items {expected})")),
                 "{primitive}"
             );
@@ -936,13 +1073,15 @@ mod tests {
     fn list_mutations_update_global_binding_from_nested_scope() {
         for (primitive, expected) in LIST_MUTATION_CASES {
             assert_eq!(
-                eval_ok(&format!("\
+                eval_ok(&format!(
+                    "\
                     (setq items '(1 2 3 2))
                     (list
                       (let ((outer 0))
                         (let ((inner 0)) ({primitive} 'items 2 3 4 5)))
                       items)
-                ")),
+                "
+                )),
                 eval_ok(&format!("'(items {expected})")),
                 "{primitive}"
             );
@@ -957,12 +1096,14 @@ mod tests {
                 format!("(let ((inner 0)) ({primitive} 'items 2 3 4 5))"),
             ] {
                 assert_eq!(
-                    eval_ok(&format!("\
+                    eval_ok(&format!(
+                        "\
                         (setq items '(global))
                         (list
                           (let ((items '(1 2 3 2))) (list {call} items))
                           items)
-                    ")),
+                    "
+                    )),
                     eval_ok(&format!("'((items {expected}) (global))")),
                     "{call}"
                 );
@@ -1001,7 +1142,10 @@ mod tests {
             ));
             assert!(matches!(
                 eval_err(&format!("({search} 1)")),
-                EvalError::WrongNumberOfArguments { expected: 2, got: 1 }
+                EvalError::WrongNumberOfArguments {
+                    expected: 2,
+                    got: 1
+                }
             ));
         }
     }
@@ -1034,7 +1178,10 @@ mod tests {
             ));
             assert!(matches!(
                 eval_err(&format!("({search} 1)")),
-                EvalError::WrongNumberOfArguments { expected: 2, got: 1 }
+                EvalError::WrongNumberOfArguments {
+                    expected: 2,
+                    got: 1
+                }
             ));
         }
     }
@@ -1192,7 +1339,11 @@ mod tests {
                 "(functionp 'alias)",
                 "(functionp 'chain)",
             ] {
-                assert_eq!(eval_str(source, env.clone()), Ok(LispExp::nil()), "{source}");
+                assert_eq!(
+                    eval_str(source, env.clone()),
+                    Ok(LispExp::nil()),
+                    "{source}"
+                );
             }
         }
     }
@@ -1209,7 +1360,11 @@ mod tests {
             "(functionp 'b)",
             "(functionp 'prefix)",
         ] {
-            assert_eq!(eval_str(source, env.clone()), Ok(LispExp::nil()), "{source}");
+            assert_eq!(
+                eval_str(source, env.clone()),
+                Ok(LispExp::nil()),
+                "{source}"
+            );
         }
     }
 
@@ -1234,6 +1389,84 @@ mod tests {
     fn make_atom_builds_a_mutable_reference_cell() {
         let script = "(setq r (make-atom 1)) (reset r 2) (deref r)";
         assert_eq!(eval_ok(script), LispExp::number(2.0));
+    }
+
+    #[test]
+    fn compare_and_set_stores_only_over_an_eq_value() {
+        let script = "(setq r (make-atom 0))
+                      (list (compare-and-set r 0 1) (compare-and-set r 0 2) (deref r))";
+        assert_eq!(eval_ok(script), eval_ok("'(t nil 1)"));
+        // eq, not equal: a list stored in the atom matches only itself.
+        let script = "(setq l (list 1)) (setq r (make-atom l))
+                      (list (compare-and-set r (list 1) 2) (compare-and-set r l 3) (deref r))";
+        assert_eq!(eval_ok(script), eval_ok("'(nil t 3)"));
+        assert!(matches!(
+            eval_err("(compare-and-set 5 0 1)"),
+            EvalError::WrongArgumentType { .. }
+        ));
+        assert!(matches!(
+            eval_err("(compare-and-set (make-atom 0) 0)"),
+            EvalError::WrongNumberOfArguments {
+                expected: 3,
+                got: 2
+            }
+        ));
+    }
+
+    #[test]
+    fn swap_applies_the_function_and_passes_extra_arguments() {
+        let script = "(setq r (make-atom 1))
+                      (list (swap r #'+ 2 3) (swap r (lambda (n) (* n 10))) (deref r))";
+        assert_eq!(eval_ok(script), eval_ok("'(6 60 60)"));
+        // The function runs outside the lock, so it may read the atom.
+        assert_eq!(
+            eval_ok("(setq r (make-atom 2)) (swap r (lambda (n) (+ n (deref r))))"),
+            eval_ok("4")
+        );
+        assert!(matches!(
+            eval_err("(swap (make-atom 0))"),
+            EvalError::WrongNumberOfArguments {
+                expected: 2,
+                got: 1
+            }
+        ));
+        assert!(matches!(
+            eval_err("(swap 5 #'+)"),
+            EvalError::WrongArgumentType { .. }
+        ));
+    }
+
+    #[test]
+    fn swap_runs_the_function_again_when_the_atom_changed_meanwhile() {
+        // The first call changes the atom, as another thread would: its
+        // result is discarded and the function runs on the new value.
+        let script = "(setq r (make-atom 0)) (setq calls 0)
+                      (list (swap r (lambda (n)
+                                      (setq calls (+ calls 1))
+                                      (when (= calls 1) (reset r 100))
+                                      (+ n 1)))
+                            calls
+                            (deref r))";
+        assert_eq!(eval_ok(script), eval_ok("'(101 2 101)"));
+    }
+
+    #[test]
+    fn concurrent_swaps_lose_no_update() {
+        let atom = eval_ok("(make-atom 0)");
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                let atom = atom.clone();
+                scope.spawn(move || {
+                    let env = env_with_primitives();
+                    env.set_variable("r".into(), atom);
+                    eval_str("(dotimes (i 500) (swap r (lambda (n) (+ n 1))))", env)
+                        .expect("swap loop");
+                });
+            }
+        });
+        let env = env_with_primitives();
+        env.set_variable("r".into(), atom);
+        assert_eq!(eval_str("(deref r)", env), Ok(LispExp::number(4000.0)));
     }
 
     #[test]
@@ -1271,9 +1504,18 @@ mod tests {
             );
         }
         assert_eq!(eval_str("(deref a)", env.clone()), Ok(LispExp::number(1.0)));
-        assert_eq!(eval_str("(fiber-done-p f)", env.clone()), Ok(LispExp::nil()));
-        assert_eq!(eval_str("(resume f)", env.clone()), Ok(LispExp::number(2.0)));
-        assert_eq!(eval_str("(resume f)", env.clone()), Ok(LispExp::number(3.0)));
+        assert_eq!(
+            eval_str("(fiber-done-p f)", env.clone()),
+            Ok(LispExp::nil())
+        );
+        assert_eq!(
+            eval_str("(resume f)", env.clone()),
+            Ok(LispExp::number(2.0))
+        );
+        assert_eq!(
+            eval_str("(resume f)", env.clone()),
+            Ok(LispExp::number(3.0))
+        );
         assert_eq!(eval_str("(fiber-done-p f)", env), Ok(LispExp::t()));
     }
 
@@ -1396,30 +1638,12 @@ mod tests {
     #[test]
     fn format_preserves_literal_backslashes() {
         for (source, expected) in [
-            (
-                r#"(format "\\b%s\\b" "word")"#,
-                r"\bword\b",
-            ),
-            (
-                r#"(format "C:\\Users\\%s" "me")"#,
-                r"C:\Users\me",
-            ),
-            (
-                r#"(format "\\n\\t\\r")"#,
-                r"\n\t\r",
-            ),
-            (
-                r#"(format "\\")"#,
-                "\\",
-            ),
-            (
-                r#"(format "\\%s" "x")"#,
-                r"\x",
-            ),
-            (
-                r#"(format "%s" "\\n\\b")"#,
-                r"\n\b",
-            ),
+            (r#"(format "\\b%s\\b" "word")"#, r"\bword\b"),
+            (r#"(format "C:\\Users\\%s" "me")"#, r"C:\Users\me"),
+            (r#"(format "\\n\\t\\r")"#, r"\n\t\r"),
+            (r#"(format "\\")"#, "\\"),
+            (r#"(format "\\%s" "x")"#, r"\x"),
+            (r#"(format "%s" "\\n\\b")"#, r"\n\b"),
         ] {
             assert_eq!(
                 eval_ok(source),
@@ -1492,11 +1716,7 @@ mod tests {
                     {literal})"
             );
 
-            assert_eq!(
-                eval_ok(&source),
-                LispExp::t(),
-                "source: {source}",
-            );
+            assert_eq!(eval_ok(&source), LispExp::t(), "source: {source}",);
         }
     }
 
@@ -1525,25 +1745,15 @@ mod tests {
 
     #[test]
     fn format_integer_rejects_non_finite_numbers() {
-        for value in [
-            f64::NAN,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-        ] {
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             let env = env_with_primitives();
 
             // Inject through Rust so this test does not depend on the
             // reader's or string-to-number's policy for non-finite values.
-            env.set_variable(
-                "non-finite-value".into(),
-                LispExp::number(value),
-            );
+            env.set_variable("non-finite-value".into(), LispExp::number(value));
 
-            let error = eval_str(
-                r#"(format "%d" non-finite-value)"#,
-                env,
-            )
-            .expect_err("%d must reject non-finite numbers");
+            let error = eval_str(r#"(format "%d" non-finite-value)"#, env)
+                .expect_err("%d must reject non-finite numbers");
 
             match error {
                 EvalError::WrongArgumentType {

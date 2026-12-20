@@ -1,11 +1,6 @@
 //! Equality and type predicates.
 use super::*;
 
-fn primitive_equal_impl<T: LispContext>(args: &[LispExp<T>]) -> Result<LispExp<T>, EvalError<T>> {
-    exact_arity(args, 2)?;
-    Ok(LispExp::boolean(args[0] == args[1]))
-}
-
 fn primitive_eq_impl<T: LispContext>(args: &[LispExp<T>]) -> Result<LispExp<T>, EvalError<T>> {
     exact_arity(args, 2)?;
     Ok(LispExp::boolean(is_eq(&args[0], &args[1])))
@@ -79,9 +74,10 @@ const EQUAL_DOC: &str = "(equal A B): Return t if A and B have the same structur
 fn primitive_equal<T: LispContext>(
     args: &[LispExp<T>],
     _env: Arc<Env<T>>,
-    _ctx: &T,
+    ctx: &T,
 ) -> Result<LispExp<T>, EvalError<T>> {
-    primitive_equal_impl(args)
+    exact_arity(args, 2)?;
+    Ok(LispExp::boolean(charged_equal(&args[0], &args[1], ctx)?))
 }
 
 const NULL_DOC: &str = "(null OBJECT): Return t if OBJECT is nil, nil otherwise.\n\n\

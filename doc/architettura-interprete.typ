@@ -113,7 +113,7 @@ il rimando.
   [`utils.rs`], [Arità, grammatica dei parametri, legame degli argomenti, conversione dati → forme, mappatura errori → condizioni.],
   [`fuel.rs`], [Il meccanismo del carburante (@carburante). Non dipende da nulla e il valutatore non lo usa direttamente: serve all'host per implementare `consume_fuel`.],
   [`handshake.rs`], [`bootstrap_vm`: crea l'ambiente radice, installa le primitive e verifica che l'interprete funzioni.],
-  [`base/`], [Le 114 primitive indipendenti dall'host, in tredici moduli (@primitive-base).],
+  [`base/`], [Le 116 primitive indipendenti dall'host, in tredici moduli (@primitive-base).],
   [`tests/`], [I test dell'interprete, eseguiti con il contesto `()`.],
 )
 
@@ -124,7 +124,7 @@ esempio, chiama direttamente anche `eval` e `Parser`.
 
 #canvas(height: 6.3cm)[
   #node(6.6cm, 0.4cm, 13.0cm, 0.7cm, [`handshake.rs` --- `bootstrap_vm`: la radice, le primitive, lo script di verifica])
-  #node(6.6cm, 1.6cm, 13.0cm, 0.7cm, [`base/` --- le 114 primitive di base, in tredici moduli], fill: paper)
+  #node(6.6cm, 1.6cm, 13.0cm, 0.7cm, [`base/` --- le 116 primitive di base, in tredici moduli], fill: paper)
   #node(4.9cm, 2.8cm, 9.6cm, 0.7cm, [`eval.rs` --- il valutatore])
   #node(11.6cm, 2.8cm, 3.0cm, 0.7cm, [`parser.rs`])
   #node(1.65cm, 4.0cm, 3.1cm, 0.7cm, [`environment.rs`])
@@ -550,7 +550,8 @@ Lasciata alla distruzione automatica, ogni cella libererebbe la propria coda
 dentro il proprio `drop`, e la profondità della ricorsione sarebbe la lunghezza
 della lista: lo stack si esaurirebbe e il processo terminerebbe. `ConsCell`,
 `LispVec` (il contenuto di `Form` e `Vector`) e `LispMap` hanno quindi un
-`Drop` che stacca i figli strutturali e li libera in un ciclo, `drain`:
+`Drop` che stacca i figli strutturali e li libera in un ciclo, `drain`. Lo
+stesso fanno `SharedAtom`, il contenitore di un atomo, ed `Env`, l'ambiente:
 
 #estratto("types.rs")[
 ```rust
@@ -570,6 +571,11 @@ let child = match value {
         .map(|mut owned| Cursor::Values(std::mem::take(&mut owned.0).into_iter())),
     LispExp::Map(map) => Arc::into_inner(map)
         .map(|mut owned| Cursor::Entries(std::mem::take(&mut owned.0).into_values())),
+    LispExp::Atom(mut atom) => atom_contents(&mut atom).map(|v| Cursor::Pair(Some(v), None)),
+    LispExp::Lambda(lambda) => Arc::into_inner(lambda)
+        .map(|Lambda { body, env, .. }| Cursor::Closure(body.into_iter(), Some(env))),
+    // un ambiente raggiunto da una chiusura o da un figlio
+    Owned::Scope(env) => Arc::into_inner(env).map(|mut env| scope_parts(&mut env)),
     _ => None,
 };
 ```
@@ -595,11 +601,22 @@ o un contenitore piatto non allocano nulla.
 
 Il ciclo scende nei `car` come nei `cdr`, e dentro vettori e mappe: una
 lista annidata nei `car` (ogni elemento è la lista successiva) si libera senza
-ricorsione. Restano fuori gli oggetti runtime: un atomo che contiene un altro
-atomo, una chiusura che trattiene il proprio ambiente, un ambiente che
-trattiene il padre. Una catena profonda di questi oggetti si libera ancora per
-ricorsione e, in debug già fra 2000 e 10000 anelli, esaurisce lo stack di un
-thread da 2 MiB (RISP-26).
+ricorsione. Scende anche negli oggetti runtime: un atomo di cui è l'ultimo
+proprietario cede il valore; una chiusura cede il corpo e l'ambiente che ha
+catturato; un ambiente cede variabili, funzioni, macro e il padre
+(`scope_parts`). Così si liberano senza ricorsione anche un atomo che contiene
+un atomo, una catena di ambienti figli e una catena di chiusure, ognuna
+catturata nell'ambiente della successiva, come quella che costruisce
+`(setq f (let ((g f)) (lambda () g)))` in un ciclo: le prove di
+`stack_safety_tests.rs` ne liberano centomila anelli in un thread da 2 MiB.
+
+Restano fuori le fiber, i thread, le funzioni native e le continuazioni, e un
+atomo verso cui esiste un riferimento debole: `Arc::get_mut` non lo cede, e il
+suo valore si libera con il `drop` ordinario. Le proprietà dei simboli stanno
+solo nella radice e non formano catene. Il `Drop` di `Env` ha un costo per
+l'API: i campi pubblici di un `Env` non si possono più estrarre per
+spostamento (`let Env { variables, .. } = env` non compila); si leggono e si
+modificano come prima, attraverso i lock.
 
 == Sintassi e dati: `Form` contro `Cons` <sintassi-dati>
 
@@ -781,6 +798,7 @@ pub struct Parser<'source> {
   [`LSquared`, `RSquared`], [`[` e `]`],
   [`LBracket`, `RBracket`], [`{` e `}`],
   [`Quote`, `BackQuote`], [`'` e #raw("`")],
+  [`SharpQuote`], [`#'`, cioè un `#` isolato seguito dall'apice],
   [`Comma`, `CommaAt`], [`,` e `,@`],
   [`Dot`], [un `.` isolato],
   [`Number(f64)`, `String`, `Symbol`], [gli atomi],
@@ -835,7 +853,7 @@ lo tratterà come il primo carattere di un nuovo token.
   header: ([Stato], [Carattere letto → azione]),
   [`Default`], [spazio, tab, `\n`, `\r` → si salta · `;` → `InComment` · `'` → `Quote` · #raw("`") → `BackQuote` · `,` → `Comma`, oppure `CommaAt` se seguita da `@` · `(` `[` `{` → empila l'apertura su `parens_stack` e la emette · `)` `]` `}` → disimpila: se l'apertura corrisponde emette la chiusura, altrimenti `UnbalancedRParen` (o `…RSquared`, `…RBracket`) · `"` → `InString` · `+` `-` → `InNumberSignStart` · cifra → `InNumber` · `.` → `InDotStart` · altro → `InSymbol`],
   [`InComment`], [`\n` → `Default` · ogni altro carattere si salta],
-  [`InSymbol`], [spazio, tab, `\n`, `\r` → emette `Symbol` e consuma il separatore · parentesi di ogni tipo, `"`, `'`, #raw("`"), `,` → emette `Symbol` senza consumare, e il carattere comincia il token seguente · `;` → emette `Symbol`, poi `InComment` · altro → si accumula],
+  [`InSymbol`], [spazio, tab, `\n`, `\r` → emette `Symbol` e consuma il separatore · parentesi di ogni tipo, `"`, `'`, #raw("`"), `,` → emette `Symbol` senza consumare, e il carattere comincia il token seguente; se il simbolo accumulato è solo `#` e il carattere è `'`, li consuma ed emette `SharpQuote` · `;` → emette `Symbol`, poi `InComment` · altro → si accumula],
   [`InString`], [`"` → emette `String` · `\` → `InStringSlash` · altro → si accumula, a capo compreso],
   [`InStringSlash`], [`\"` e `\\` → il carattere · `\n`, `\t`, `\r` → a capo, tab, ritorno · `\e` → ESC · `\0` → NUL · ogni altro `\x` → si accumulano #emph[entrambi] i caratteri; poi `InString`],
   [`InNumber`], [cifra → si accumula · `.` → `InNumberAfterDot` · `e` `E` → `InNumberExponent` · separatore, parentesi o `;` → converte con `str::parse::<f64>` ed emette `Number`, o `NumberParseError` se il valore non è finito · altro → `InSymbol`],
@@ -884,7 +902,7 @@ enum Kind<T> {
     List { items: Vec<LispExp<T>>, tail: Tail<T>, opened: Option<(u32, u32)> },
     Vector(Vec<LispExp<T>>),
     Map { items: HashMap<String, LispExp<T>>, key: Option<String> },
-    Prefix(&'static str),     // quote, backquote, unquote, unquote-splicing
+    Prefix(&'static str),     // quote, function, backquote, unquote(-splicing)
 }
 struct ReadFrame<T> { mode: Mode, kind: Kind<T> }   // Mode: Code, Data, Template
 ```
@@ -909,7 +927,9 @@ Il modo del frame decide che cosa diventa una lista. In modo `Code` è una
 `Form`; in modo `Data` una catena di `Cons`. Un frame figlio eredita il modo
 dal padre, tranne in tre casi: sotto `quote` in codice si passa a `Data`, sotto
 `backquote` a `Template`, sotto `unquote` e `unquote-splicing` si torna a
-`Code`. Dentro `Data` non si esce più. Il lettore produce quindi direttamente i
+`Code`. Sotto `function`, il prefisso di `#'`, il modo resta quello del
+padre: `#'(lambda (x) x)` in codice resta una `Form`, che `function` valuta.
+Dentro `Data` non si esce più. Il lettore produce quindi direttamente i
 dati citati, senza una conversione successiva.
 
 Un token che non può cominciare un'espressione dà `UnexpectedToken`: un `.`
@@ -1409,6 +1429,7 @@ come chiamata in coda, la colonna `yield` se il corpo può sospendersi.
   columns: (auto, 1fr, auto, auto),
   header: ([Forma], [Comportamento], [Coda], [`yield`]),
   [`quote`], [Restituisce l'argomento, già convertito in dato dal lettore.], [---], [---],
+  [`function`], [`#'X` si legge `(function X)`. Un'espressione `(lambda ...)` diventa una chiusura sull'ambiente corrente, come la `lambda` stessa; ogni altro argomento è restituito come dato, come fa `quote`. Vuole un solo argomento.], [---], [---],
   [`backquote`], [Modello con `,` (un valore) e `,@` (gli elementi di una lista). Un solo livello.], [---], [no],
   [`if`], [`(if C ALLORA [ALTRIMENTI])`. Solo #emph[una] forma «altrimenti»: le successive sono ignorate.], [sì], [nei rami],
   [`cond`], [Clausole `(TEST CORPO...)`; senza corpo restituisce il valore del test.], [sì], [sì],
@@ -2385,16 +2406,17 @@ quota: il lavoro normale ne usa una frazione minima.
   header: ([Chi addebita], [Quanto]),
   [`eval_step_permitted`], [un'unità all'ingresso di ogni passo, prima di sapere che cosa farà],
   [`dolist`, `dotimes`], [un'unità per iterazione, anche con il corpo vuoto],
-  [primitive di base che scorrono liste], [un'unità per cella, pagata quando la cella viene raggiunta: `expect_list` (e quindi `mapcar` e le altre che copiano la lista), `length`, `nth`, `elt`, `last`, `nthcdr`, `member`, `memq`, `assoc`, `assq` camminano sulle celle e si fermano in tempo su una lista enorme],
-  [`add-to-list`, `append-to-list`, `remove-from-list`], [un'unità per cella e per confronto, tutte pagate prima di cambiare la variabile: un budget che finisce la lascia com'era],
-  [`make-string`], [un'unità per carattere, prima di allocare],
+  [primitive di base che scorrono liste], [un'unità per cella, pagata quando la cella viene raggiunta: `expect_list` (e quindi `mapcar` e le altre che copiano la lista), `length`, `nth`, `elt`, `last`, `nthcdr`, `memq`, `assq` camminano sulle celle e si fermano in tempo su una lista enorme],
+  [`equal`, e il confronto dentro `member`, `assoc` e le primitive sulle liste], [un'unità per coppia di nodi confrontati, pagata durante il confronto: due atomi costano 1, due liste uguali di mille numeri 2001 (celle, elementi e il `nil` finale); il confronto si ferma alla prima differenza. Una cella di `member` o `assoc` costa quindi almeno un'unità],
+  [`add-to-list`, `append-to-list`, `remove-from-list`], [un'unità per cella e i nodi di ogni confronto, tutte pagate prima di cambiare la variabile: un budget che finisce la lascia com'era],
+  [primitive sulle stringhe], [un'unità per byte delle stringhe ricevute, prima del lavoro: `concat`, `string-join` (anche i separatori), `substring`, `string=`, `string<`, `string-diff`, `upcase`, `downcase`, le tre `string-trim`, `split-string`, `string-to-number`, `intern`, `symbol-name`. `make-string` e `format`, che possono produrre molto più di quanto ricevono, pagano i byte del risultato: `make-string` prima di allocare],
   [mappe, vettori, JSON, `read` e `prin1-to-string`], [in proporzione agli elementi o alla lunghezza del testo],
   [primitive dell'editor], [alcune addebitano ciò che scorrono (testo, percorsi, candidati di completamento)],
 )
 
-Ciò che gira in Rust senza passare da questi punti non paga: il lavoro interno
-di molte primitive sulle stringhe (`concat`, `substring`, `format`) e il
-confronto profondo di `equal`, che costa come un passo qualunque (RISP-18).
+Ciò che gira in Rust senza passare da questi punti non paga: per esempio la
+stampa di `lisp_display` dentro `format`, pagata solo per i byte che produce,
+e `number-to-string`, il cui risultato è breve.
 
 Qualche conto, per farsi un'idea delle unità: `(+ 1 (* 2 3))` costa 5 unità
 (la forma esterna, `1`, la forma interna, `2`, `3`); un giro di
@@ -2477,10 +2499,27 @@ thread e finisce nella diagnostica, perché non c'è nessuno a cui restituirlo.
   [lato editor: dati di `string-match`, cache delle espressioni regolari, contrassegno dei comandi per l'annullamento], [ognuno descrive ciò che sta facendo #emph[quel] thread],
 )
 
-Gli atomi (`make-atom`, `deref`, `reset`) sono il modo previsto di scambiare
-valori mutabili tra thread: `deref` prende il lock di lettura, `reset` quello
-di scrittura. Non esiste un aggiornamento atomico «leggi, calcola, scrivi»
-#rapporto("INT-21"). Due thread che fanno `setq` sulla stessa variabile globale
+Gli atomi (`make-atom`, `deref`, `reset`, `compare-and-set`, `swap`) sono il
+modo previsto di scambiare valori mutabili tra thread: `deref` prende il lock
+di lettura, `reset` quello di scrittura. `deref` seguito da `reset` non è
+atomico: otto thread che incrementano lo stesso atomo cinquecento volte così
+arrivano a un totale fra 900 e 3000 invece di 4000. Per «leggi, calcola,
+scrivi» ci sono due primitive #rapporto("RISP-30"):
+
+- `(compare-and-set A VECCHIO NUOVO)` sostituisce il valore solo se è ancora
+  `eq` a `VECCHIO`, sotto il lock di scrittura, e restituisce `t` o `nil`.
+  Nessun codice Lisp gira sotto il lock. Il confronto è `eq`: numeri e simboli
+  per valore, il resto per identità; un valore cambiato e poi tornato uguale
+  (1, poi 2, poi di nuovo 1) conta come invariato (il problema ABA);
+- `(swap A F ARGOMENTI...)` legge il valore, chiama `(F VALORE ARGOMENTI...)`
+  #emph[fuori] dal lock e prova a scrivere il risultato con lo stesso
+  confronto; se un altro thread ha cambiato l'atomo nel frattempo, ricomincia
+  dal valore nuovo. `F` può quindi leggere l'atomo, ma può essere chiamata più
+  volte e non dovrebbe avere effetti collaterali. Ogni tentativo costa
+  un'unità di fuel.
+
+Tutte e tre le scritture liberano il valore sostituito dopo aver lasciato il
+lock. Due thread che fanno `setq` sulla stessa variabile globale
 non si danneggiano (ogni tabella ha il suo lock), ma non hanno alcuna garanzia
 d'ordine.
 
@@ -2601,7 +2640,7 @@ impl<T: LispContext> Registry<'_, T> {
 #ref-table(
   columns: (auto, auto, 1fr),
   header: ([Modulo], [N.], [Primitive]),
-  [`atoms`], [3], [`make-atom`, `deref`, `reset`],
+  [`atoms`], [5], [`make-atom`, `deref`, `reset`, `compare-and-set`, `swap`],
   [`collections`], [16], [`vector`, `make-vector`, `aref`, `vector-set`, `make-map`, `mapp`, `map-elt`, `map-contains-key`, `map-insert`, `map-delete`, `map-keys`, `map-values`, `map-pairs`, `map-length`, `map-do`, `map-apply`],
   [`comparisons`], [7], [`=`, `<`, `>`, `<=`, `>=`, `max`, `min`],
   [`fibers`], [2], [`resume`, `fiber-done-p`],
@@ -2667,10 +2706,10 @@ Le funzioni di aiuto leggono gli argomenti in modo uniforme:
   [`aref`, `vector-set`], [Un indice che non è un intero dentro il vettore segnala `args-out-of-range` con dati `(VETTORE INDICE)`; `elt` invece restituisce `nil`. `vector-set` restituisce una copia.],
   [`make-map`, `map-elt`, `map-insert`, `map-delete`], [Una chiave è una stringa o un simbolo, che vale per il suo nome, come nel lettore. `map-insert` e `map-delete` restituiscono una copia; l'argomento non cambia.],
   [`map-keys`, `map-values`, `map-pairs`, `map-do`, `map-apply`], [Ordine delle chiavi, stringhe comprese; un'unità di carburante per voce. Le chiavi arrivano come stringhe.],
-  [`substring`], [Indici in caratteri, negativi contati dalla fine.],
+  [`substring`], [Indici in caratteri, negativi contati dalla fine; `nil` vale il default. Come in Emacs, un indice non intero segnala `wrong-type-argument` con dati `(integerp INDICE)`, uno fuori dalla stringa, o `START` dopo `END`, `args-out-of-range` con dati `(STRINGA START END)`.],
   [`format`], [`%s`/`%S` (come `lisp_display`), `%d` (tronca a intero), `%f`, `%%`; meno argomenti del necessario è un errore. Le barre rovesciate della stringa di formato sono copiate così come sono: gli escape li ha già decodificati il lettore.],
-  [`make-string`], [`(make-string N "x")` ripete il #emph[primo carattere] della stringa N volte. Paga un'unità per carattere prima di allocare.],
-  [`string-to-number`], [0 per un testo non numerico; usa `f64::from_str`.],
+  [`make-string`], [`(make-string N "x")` ripete il #emph[primo carattere] della stringa N volte. Paga un'unità per byte del risultato prima di allocare.],
+  [`string-to-number`], [Legge con il lexer del lettore (`read_number`): solo i numeri finiti che il lettore leggerebbe, con spazi intorno. Ogni altro testo vale 0, compresi `inf`, `NaN`, `1e309` e un numero seguito da altro testo.],
   [`split-string`], [Senza separatori divide sugli spazi bianchi e scarta i pezzi vuoti; con una stringa vuota divide in caratteri; altrimenti divide sulle occorrenze letterali della stringa data (`"::"` è un solo separatore di due caratteri, non due separatori).],
   [`string-join`], [Accetta una lista o un vettore, come `mapcar`; un separatore assente o `nil` è la stringa vuota. Le stringhe vuote restano, così unire con un separatore ciò che `split-string` ha diviso a quel separatore ridà la stringa di partenza. Un'unità di carburante per elemento (`expect_list_or_vector`). La lunghezza del risultato è calcolata prima di copiare, con aritmetica controllata, e riservata in una volta con `try_reserve_exact`: un separatore ripetuto oltre la memoria è un `RuntimeMessage`, come in `make-string`, e non un abort.],
   [`string-trim`, `string-trim-left`, `string-trim-right`], [Tolgono gli spazi bianchi in testa e in coda, solo in testa o solo in coda, e lasciano quelli interni. Sono gli stessi su cui divide `split-string` senza separatori, cioè i caratteri Unicode `White_Space` (`str::trim`, `trim_start`, `trim_end` e `split_whitespace`), così le primitive vanno d'accordo; `string-trim` è `string-trim-left` di `string-trim-right`.],
@@ -2720,9 +2759,11 @@ codice da Emacs deve conoscerle.
   [`dolist` con risultato], [La variabile vale ancora l'ultimo elemento.], [La variabile vale `nil`.],
   [Numeri], [Solo `f64`, niente interi separati; notazione esponenziale.], [Interi e virgola mobile distinti; notazione esponenziale.],
   [Divisione], [`(/ 1 3)` vale `0.333...`.], [Tra interi è intera: `(/ 1 3)` vale `0`.],
+  [`string-to-number`], [Vuole un numero intero dal primo all'ultimo carattere: `"12abc"` vale 0.], [Legge il prefisso numerico: `"12abc"` vale 12.],
   [`%`], [Come `mod`: il segno segue il divisore.], [Resto: il segno segue il dividendo.],
   [Caratteri], [Nessun tipo carattere né sintassi `?a`; `make-string` prende una stringa e ne usa il primo carattere.], [`?a` è l'intero 97; `make-string` prende un carattere.],
-  [Lambda citata], [`'(lambda ...)` non è chiamabile.], [Chiamabile.],
+  [Lambda citata], [`'(lambda ...)` non è chiamabile; `#'(lambda ...)` dà una chiusura.], [Chiamabile.],
+  [`#'X`], [Si legge `(function X)` e si stampa così; un `#` seguito da altro resta un carattere di simbolo.], [Si stampa `#'X`; `#` comincia altre sintassi di lettura.],
   [Condizioni], [Nessuna gerarchia né `define-error`; `error` e `t` intercettano qualunque errore.], [Gerarchie dichiarate.],
   [`format` con `%S`], [Come `%s`: `(format "%S" "a")` vale `"a"`.], [Stampa leggibile: le virgolette restano.],
   [`eval-string`], [Valuta solo la prima espressione.], [(non esiste; si usa `read` + `eval`)],

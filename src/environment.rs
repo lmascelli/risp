@@ -197,7 +197,7 @@ impl<T: LispContext> Env<T> {
             }
         }
     }
-    
+
     /// Clone the nearest function binding, or return `None` if unbound.
     pub fn get_function(&self, name: &str) -> Option<LispExp<T>> {
         self.lookup(Namespace::Functions, name)

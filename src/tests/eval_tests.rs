@@ -544,11 +544,10 @@ mod test {
     #[test]
     fn if_else_stops_at_the_first_error() {
         let (env, ctx) = setup_env();
-        let form = Parser::new(
-            "(progn (setq x 0) (if nil unselected (setq x 1) missing (setq x 2)))",
-        )
-        .next()
-        .unwrap();
+        let form =
+            Parser::new("(progn (setq x 0) (if nil unselected (setq x 1) missing (setq x 2)))")
+                .next()
+                .unwrap();
 
         assert_eq!(
             eval(&form, env.clone(), &ctx),

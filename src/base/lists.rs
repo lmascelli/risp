@@ -548,7 +548,7 @@ fn primitive_member<T: LispContext>(
     _env: Arc<Env<T>>,
     ctx: &T,
 ) -> Result<LispExp<T>, EvalError<T>> {
-    find_member(args, ctx, |a, b| a == b)
+    find_member(args, ctx, charged_equal)
 }
 
 const MEMQ_DOC: &str = "(memq ELEMENT LIST): Return the first sublist of LIST whose \
@@ -562,7 +562,7 @@ fn primitive_memq<T: LispContext>(
     _env: Arc<Env<T>>,
     ctx: &T,
 ) -> Result<LispExp<T>, EvalError<T>> {
-    find_member(args, ctx, predicates::is_eq)
+    find_member(args, ctx, charged_eq)
 }
 
 const ASSOC_DOC: &str = "(assoc KEY ALIST): Return the first element of ALIST (an \
@@ -577,7 +577,7 @@ fn primitive_assoc<T: LispContext>(
     _env: Arc<Env<T>>,
     ctx: &T,
 ) -> Result<LispExp<T>, EvalError<T>> {
-    find_assoc(args, ctx, |a, b| a == b)
+    find_assoc(args, ctx, charged_equal)
 }
 
 const ASSQ_DOC: &str = "(assq KEY ALIST): Like `assoc`, but compare KEY \
@@ -590,7 +590,7 @@ fn primitive_assq<T: LispContext>(
     _env: Arc<Env<T>>,
     ctx: &T,
 ) -> Result<LispExp<T>, EvalError<T>> {
-    find_assoc(args, ctx, predicates::is_eq)
+    find_assoc(args, ctx, charged_eq)
 }
 
 const ELT_DOC: &str = "(elt SEQUENCE N): Return the Nth element of SEQUENCE (a list, \

@@ -33,23 +33,11 @@ a LET-1 nel lexer, la rilettura del resto e il PDF da rigenerare.
 Aggiornamento: tolti anche i rimandi a LET-1; restano la rilettura del
 resto e il PDF da rigenerare.
 
-RISP-24 - Decidere le regole di conversione numerica e substring [DECISIONE]
-Per INT-17 proponi una tabella breve dei contratti di string-to-number e
-substring: non-finiti, esponenti, indici fuori range/frazionari. Distingui bug
-da compatibilita Emacs. Non implementare prima della scelta.
-
 RISP-25 - Progettare la raccolta dei cicli senza invalidare closure vive [COORDINARE]
 Progetta INT-6 senza codice: mappa cicli e radici di Env, Lambda, fiber, atom,
 Native e valori trattenuti dall'host. Confronta due strategie di raccolta,
 durata delle closure e concorrenza. Coordina con il branch interfaccia, senza
 modificarlo.
-
-RISP-26 - Verificare profondita residua negli oggetti runtime [PARZIALE]
-Verifica INT-4 residuo: distruzione di catene profonde acicliche di atom,
-ambienti e closure. Usa subprocess protetti, separa stack overflow da
-cicli/leak e non modificare il modello di memoria prima di una riproduzione.
-Aggiornamento: riproduzioni e matrice nell'Esito; resta la correzione,
-dopo la decisione sul Drop di Env proposta li.
 
 RISP-27 - Definire quote e indipendenza fra VM [PARZIALE]
 Progetta quote e budget per istanza senza implementare la facciata: distingui
@@ -68,11 +56,6 @@ RISP-29 - Uniformare errori e diagnostica pubblica [COORDINARE]
 Progetta il contratto diagnostico sul main coordinandolo al branch: ParserError
 e gia pubblico. Distingui EOF/input incompleto, posizioni, Display/Error e
 cause oggi confuse in UncorrectFunctionDefinition. Non cambiare ancora le API.
-
-RISP-30 - Definire aggiornamenti atomici degli atom [DECISIONE]
-Progetta INT-21: confronta compare-and-set e swap, specificando confronto,
-risultati, retry ed effetti. Evita callback Lisp sotto un lock non rientrante e
-preserva drop fuori lock. Prima il contratto, poi una sola primitiva.
 
 RISP-31 - Tenere il rifacimento della facciata nel branch dedicato [ALTRO BRANCH]
 Quando ti fornisco branch e commit della nuova interfaccia, confrontali con
@@ -195,13 +178,13 @@ RISP-20 [P2; RISOLTO] Recuperare le regressioni del lettore escluse dalla suite
 RISP-21 [P2; RISOLTO] Rendere affidabili gating dei test e lint
 RISP-22 [P2; PARZIALE] Riallineare manuali e docstring al codice attuale
 RISP-23 [P2; RISOLTO] Aggiungere CI ripetibile senza benchmark fragili
-RISP-24 [P2; DECISIONE] Decidere le regole di conversione numerica e substring
+RISP-24 [P2; RISOLTO] Decidere le regole di conversione numerica e substring
 RISP-25 [P1; COORDINARE] Progettare la raccolta dei cicli senza invalidare closure vive
-RISP-26 [P2; PARZIALE] Verificare profondita residua negli oggetti runtime
+RISP-26 [P2; RISOLTO] Verificare profondita residua negli oggetti runtime
 RISP-27 [P1; PARZIALE] Definire quote e indipendenza fra VM
 RISP-28 [P2; COORDINARE] Definire risultato e ciclo di vita di spawn
 RISP-29 [P2; COORDINARE] Uniformare errori e diagnostica pubblica
-RISP-30 [P2; DECISIONE] Definire aggiornamenti atomici degli atom
+RISP-30 [P2; RISOLTO] Definire aggiornamenti atomici degli atom
 RISP-31 [P2; ALTRO BRANCH] Tenere il rifacimento della facciata nel branch dedicato
 RISP-32 [P3; PARZIALE] Ottimizzazioni soltanto dopo misure stabili
 RISP-33 [P2; COORDINARE] Contenere la crescita dell’interner dei simboli
@@ -684,6 +667,14 @@ verifiche eseguite (19/12/2026, 2935dd6, Rust 1.99.0): cargo test --lib
   symbol_reader_delimiters symbol_cr_and_crlf numeric_error_recovery
   adjacent_symbol_reader: 4 passati
 parti rinviate: nessuna; #' e ?a restano una scelta a parte
+aggiornamento (20/12/2026): #' e ?a decisi. #'X si legge (function X),
+  con la nuova forma speciale function: una (lambda ...) diventa una
+  chiusura sull'ambiente corrente, ogni altro argomento e restituito come
+  dato, come fa quote. Un # seguito da altro e ?a restano simboli. Commit
+  (hash da annotare dopo l'applicazione), qui "#' reads as (function X)".
+  Verifiche (Rust 1.99.0): cargo test 562 + 3 + 2, 9 ignorati; nuovi
+  sharp_quote_reads_as_function, sharp_quote_is_a_prefix_only_after_a_
+  lone_sharp e sharp_quote_names_a_function_or_makes_a_closure.
 
 PROMPT BREVE (NON PIU DA ESEGUIRE)
 Correggi InSymbol in src/parser.rs: CR come spazio; virgolette, apici,
@@ -970,6 +961,23 @@ parti rinviate: nessuna in questa scheda. Un confronto con equal costa
   un'unita qualunque sia la profondita degli elementi, come in member e
   assoc: renderlo proporzionale chiede un equal che addebita, da
   progettare a parte.
+aggiornamento (20/12/2026): deciso e fatto, commit (hash da annotare
+  dopo l'applicazione), qui "equal is paid per node, strings per byte".
+  equal costa un'unita per coppia di nodi confrontati, pagata durante il
+  confronto (LispExp::equal_visiting, lo stesso ciclo iterativo di ==);
+  member, assoc e le primitive che usano charged_contains pagano cosi
+  ogni confronto, almeno un'unita per cella; memq e assq restano a
+  un'unita per cella. Le primitive sulle stringhe pagano un'unita per
+  byte delle stringhe ricevute; make-string e format i byte del
+  risultato (make-string prima pagava per carattere). Verifiche (Rust
+  1.99.0): nuovi test di costo esatto in src/tests/fuel.rs (budget N
+  basta e non avanza, N - 1 si ferma) per equal, member, memq, assoc,
+  assq e 17 primitive sulle stringhe; i test di string-join e
+  make-string seguono la regola dei byte. Passi della CI in locale con
+  esito 0: cargo test 572 + 3 + 2; perf-alloc 579 + 3 + 2; fuel 16 PASS;
+  conti del fuel invariati (nessuno scenario usa equal o stringhe);
+  allocazioni invariate tranne concat, che ora riserva la misura esatta:
+  riallocazioni da 2 a 0, byte richiesti da 280 a 216; clippy 36 e 76.
 
 PROMPT BREVE (NON PIU DA ESEGUIRE)
 In expect_list addebita fuel durante la visita, prima di accumulare l'intera
@@ -1088,10 +1096,13 @@ verifiche eseguite (20/12/2026, Rust 1.99.0): passi della CI in locale,
 parti rinviate: le due scelte del lettore, #' e ..5; i test ignorati le
   descrivono e tornano attivi togliendo #[ignore].
 aggiornamento (20/12/2026): ..5 deciso, resta un simbolo come in Emacs;
-  commit "..5 stays a symbol, as in Emacs" (hash da annotare dopo
-  l'applicazione). Il test ignorato e sostituito da uno attivo,
+  commit df9b997, che riunisce risp-piccole; qui "..5 stays a symbol,
+  as in Emacs". Il test ignorato e sostituito da uno attivo,
   two_leading_dots_and_digits_read_as_a_symbol, che prova anche .5 come
   numero. Resta da decidere solo #' (RISP-12, LET-5).
+aggiornamento (20/12/2026): #' deciso (RISP-12): il test ignorato
+  sharp_quote_reads_as_quote diventa sharp_quote_reads_as_function, attivo,
+  che si aspetta (function car). Il modulo non ha piu test ignorati.
 
 PROMPT BREVE (NON PIU DA ESEGUIRE)
 Ripara DOC-2: inventaria reader_tests.rs e registralo in src/tests/mod.rs.
@@ -1201,8 +1212,8 @@ corretto (20/12/2026): percorsi src/ e rimandi a doc/todo.txt e alla sua
   budget di stack; cicli e "Dove si paga"; backquote iterativo; yield in
   condition-case; bootstrap_vm; esportazioni; strumenti comuni e
   semantiche (format, make-string, liste); differenze da Emacs; test.
-aggiornamento (20/12/2026): commit "the lexer section no longer points
-  to LET-1" (hash da annotare dopo l'applicazione). La riga della fine
+aggiornamento (20/12/2026): commit df9b997, che riunisce risp-piccole;
+  qui "the lexer section no longer points to LET-1". La riga della fine
   dell'input e quella di UnclosedList riverificate su lex_next_token: un
   simbolo alla fine torna in Default e la fine non produce altri token;
   (a e (a ;c danno UnclosedList. Tolti i due rimandi.
@@ -1259,6 +1270,12 @@ verifiche eseguite (19/12/2026, Rust 1.99.0): ogni passo del workflow
   con esito success, ogni passo compreso.
 parti rinviate: pulizia della formattazione e degli avvisi di clippy, in
   commit separati; non hanno una scheda
+aggiornamento (20/12/2026): formattazione fatta in "cargo fmt over the
+  whole repository" (hash da annotare dopo l'applicazione), un commit di
+  sola formattazione: cargo test 558 + 3 + 2 prima e dopo. Poi "ci:
+  rustfmt is a gate": il passo Rustfmt del job Lint esegue cargo fmt
+  --check e fallisce alla prima differenza. Restano gli avvisi di clippy,
+  36 nella libreria e 76 con i test, visibili e non bloccanti.
 
 PROMPT BREVE (NON PIU DA ESEGUIRE)
 Prepara CI per check, test/doctest e build/test perf-alloc. Non eseguire
@@ -1268,7 +1285,7 @@ separala dai fix funzionali e non aggiungere allow globali.
 
 RISP-24 - Decidere le regole di conversione numerica e substring
 ------------------------------------------------------------------------------
-Stato: DECISIONE | Priorita: P2 | Impatto: basso
+Stato: RISOLTO | Priorita: P2 | Impatto: basso
 Riferimenti precedenti: INT-17; parte di LET-5
 Dipendenze: RISP-11 per condividere la grammatica finita
 
@@ -1294,7 +1311,32 @@ Esiste una tabella di casi accettati/rifiutati: spazio, esponente, inf/NaN,
 indici negativi, oltre limite e frazionari. Solo dopo la scelta si prepara la
 patch di una singola funzione.
 
-PROMPT BREVE
+Esito
+stato: risolto
+commit applicato: "string-to-number and substring follow the chosen
+  contracts" (hash da annotare dopo l'applicazione).
+contratto scelto (20/12/2026): string-to-number legge con il lexer del
+  lettore (read_number in src/parser.rs): solo i numeri finiti che il
+  lettore leggerebbe, con spazi intorno; ogni altro testo vale 0,
+  compresi inf, NaN, 1e309, "12abc" e "12 ;x". substring come Emacs:
+  indici interi, negativi contati dalla fine, nil vale il default; un
+  indice non intero segnala wrong-type-argument con dati (integerp
+  INDICE); START dopo END o un indice fuori dalla stringa segnala
+  args-out-of-range con dati (STRINGA START END). Prima un indice oltre
+  la lunghezza veniva ridotto, uno frazionario troncato, e START dopo END
+  era un RuntimeMessage. Le chiamate del codice Lisp di rsedit
+  controllano gia i limiti: nessuna dipendeva dalla riduzione.
+verifiche eseguite (20/12/2026, Rust 1.99.0): nuovi test
+  string_to_number_reads_what_the_reader_reads (10 casi accettati, 16
+  rifiutati) e substring_follows_the_emacs_contract (8 risultati, 5
+  args-out-of-range con i dati, 3 wrong-type-argument); il confronto con
+  un taglio su Vec<char> copre 5 testi ASCII e non ASCII e 21 indici
+  interi. Tutti e tre falliscono col codice vecchio. cargo test 559 + 3
+  + 2; con perf-alloc i 4 test di substring passano, allocazioni
+  invariate. Suite completa nella verifica finale della serie.
+parti rinviate: nessuna
+
+PROMPT BREVE (NON PIU DA ESEGUIRE)
 Per INT-17 proponi una tabella breve dei contratti di string-to-number e
 substring: non-finiti, esponenti, indici fuori range/frazionari. Distingui bug
 da compatibilita Emacs. Non implementare prima della scelta.
@@ -1338,7 +1380,7 @@ modificarlo.
 
 RISP-26 - Verificare profondita residua negli oggetti runtime
 ------------------------------------------------------------------------------
-Stato: PARZIALE | Priorita: P2 | Impatto: alto
+Stato: RISOLTO | Priorita: P2 | Impatto: alto
 Riferimenti precedenti: INT-4, ambito residuo
 Dipendenze: nessuna
 
@@ -1365,46 +1407,35 @@ Nessun limite di stack o presunta regressione e affermato soltanto in base al
 comportamento delle cons.
 
 Esito
-stato: parziale
-commit applicato: 9280ecd, che riunisce risp-18-liste e risp-fattibili;
-  qui "deep runtime chains are reproduced in protected children"; nessuna
-  modifica al modello di memoria, solo riproduzioni.
-verifiche eseguite (20/12/2026, Rust 1.99.0): quattro casi in
-  src/tests/stack_safety_tests.rs, ciascuno in un processo figlio con
-  thread da 2 MiB e timeout di 10 s, come le prove INT-4 gia presenti.
-  Ogni caso libera l'unico proprietario della catena e controlla con un
-  Weak che l'anello piu interno sia stato liberato, cosi un leak non si
-  confonde con un overflow. Matrice (profondita 1000, 2000, 5000, 10000,
-  20000, 50000, 100000; ok = liberata, KO = stack overflow nel drop):
-    caso                         debug          release
-    atom dentro atom             ok fino a 5000 ok fino a 50000
-    ambiente figlio di figlio    ok fino a 5000 ok fino a 50000
-    closure che tiene closure    ok fino a 2000 ok fino a 10000
-    programma: (dotimes ... (setq f (let ((g f)) (lambda () g))))
-      e poi (setq f nil)         ok fino a 2000 ok fino a 10000
-  A 100000 tutti i casi vanno in overflow in debug e in release. Con
-  std::mem::forget al posto del drop tutti e quattro passano anche a
-  100000: la costruzione e sicura, ricorre solo la distruzione. Nessun
-  leak osservato nei casi liberati (il Weak non si rialza). Il caso
-  programma mostra che basta codice Lisp ordinario, senza host. Native
-  non e coperto: una catena richiede closure Rust dell'host. I quattro
-  test sono #[ignore] con il motivo RISP-26 e falliscono oggi per
-  stack overflow (cargo test --lib e cargo test --release --lib, con
-  -- --ignored freed_without_recursion program_releasing: 4 falliti
-  su 4, "has overflowed its stack"); passeranno senza modifiche quando
-  la distruzione sara iterativa. Suite completa nella verifica finale
-  della serie.
-proposta (non applicata): estendere la lista di lavoro del drop
-  iterativo agli oggetti runtime. Quando Atom e Lambda sono l'ultimo
-  proprietario (Arc::into_inner), il loro contenuto va nella stessa coda
-  dei valori; un Drop per Env sposta in coda i valori di variabili,
-  funzioni e macro e il parent, se ne e l'ultimo proprietario. Punto da
-  decidere: un Drop su Env impedisce di destrutturarne i campi pubblici
-  per spostamento; e un cambiamento di API, anche se Env vive in Arc.
-parti rinviate: correzione della distruzione, dopo la decisione sul
-  Drop di Env
+stato: risolto
+commit applicato: "atoms, closures and scopes are freed without
+  recursion" (hash da annotare dopo l'applicazione); le riproduzioni
+  vengono da 9280ecd ("deep runtime chains are reproduced in protected
+  children").
+soluzione: la lista di lavoro di drain in src/types.rs scende anche negli
+  oggetti runtime. Un atomo di cui si e l'ultimo proprietario
+  (Arc::get_mut) cede il valore; una chiusura (Arc::into_inner) cede
+  corpo e ambiente; un ambiente cede variabili, funzioni, macro e padre
+  (scope_parts). SharedAtom ed Env hanno un Drop che entra nel drain.
+  Cambio di API deciso il 20/12/2026: i campi pubblici di Env non si
+  estraggono piu per spostamento; si leggono e scrivono come prima.
+  Restano fuori fiber, thread, funzioni native, continuazioni, e un atomo
+  con un riferimento debole al lock, liberato con il drop ordinario.
+verifiche eseguite (20/12/2026, Rust 1.99.0): i quattro test di
+  stack_safety_tests.rs (atom-chain, env-chain, closure-chain e il
+  programma con setq), profondita 100000 in un thread da 2 MiB, non sono
+  piu ignorati e passano in debug e in release; col codice vecchio
+  falliscono tutti e quattro per stack overflow (la matrice di 9280ecd:
+  prima reggevano 2000-5000 anelli in debug e 10000-50000 in release).
+  Nuovi test in container_drop_tests.rs: un ambiente condiviso da
+  un'altra chiusura resta intatto, l'ultima chiusura libera ambiente e
+  binding, il clone di un atomo conserva il valore. Passi della CI in
+  locale con esito 0: cargo test debug e release 569 + 3 + 2, 5
+  ignorati; perf-alloc 576 + 3 + 2; fuel 16 PASS; conti del fuel e delle
+  allocazioni invariati (124 righe); clippy 36 e 76 avvisi, invariato.
+parti rinviate: nessuna
 
-PROMPT BREVE
+PROMPT BREVE (NON PIU DA ESEGUIRE)
 Verifica INT-4 residuo: distruzione di catene profonde acicliche di atom,
 ambienti e closure. Usa subprocess protetti, separa stack overflow da
 cicli/leak e non modificare il modello di memoria prima di una riproduzione.
@@ -1551,7 +1582,7 @@ cambiare ancora le API.
 
 RISP-30 - Definire aggiornamenti atomici degli atom
 ------------------------------------------------------------------------------
-Stato: DECISIONE | Priorita: P2 | Impatto: medio
+Stato: RISOLTO | Priorita: P2 | Impatto: medio
 Riferimenti precedenti: INT-21, estensione della libreria
 Dipendenze: nessuna
 
@@ -1576,7 +1607,35 @@ Il contratto evita lost update, descrive callback/rientri ed eventuale
 problema ABA. La prova concorrente e deterministica quanto possibile e il Drop
 del vecchio valore resta fuori dal lock.
 
-PROMPT BREVE
+Esito
+stato: risolto
+commit applicato: "compare-and-set and swap update atoms atomically"
+  (hash da annotare dopo l'applicazione).
+contratto scelto (20/12/2026): (compare-and-set ATOM OLD NEW) confronta
+  con eq sotto il lock di scrittura, sostituisce solo se uguale e
+  restituisce t o nil; nessun codice Lisp sotto il lock. (swap ATOM F
+  &rest ARGS) legge il valore, chiama (F VALORE ARGS...) fuori dal lock e
+  scrive con lo stesso confronto; se l'atomo e cambiato ricomincia dal
+  valore nuovo, un'unita di fuel per tentativo. F puo leggere l'atomo,
+  puo essere chiamata piu volte e non dovrebbe avere effetti. ABA: un
+  valore tornato eq a quello letto conta come invariato (numeri e simboli
+  per valore, il resto per identita). Il valore sostituito si libera
+  fuori dal lock, come in reset.
+verifiche eseguite (20/12/2026, Rust 1.99.0): sonda non conservata, 8
+  thread per 500 incrementi con deref e reset: 2990, 1904, 1441, 2616 e
+  923 su 4000 in cinque prove. Test nuovi: concurrent_swaps_lose_no_update
+  (8 thread per 500 swap: 4000), swap_runs_the_function_again_when_the_
+  atom_changed_meanwhile (deterministico: la prima chiamata cambia
+  l'atomo con reset, F gira due volte, risultato 101), il contratto di
+  compare-and-set (eq e non equal, errori), swap con argomenti in piu e
+  con F che legge l'atomo, e in drop_reentry_tests il rilascio fuori dal
+  lock per compare-and-set e swap come per reset. Passi della CI in
+  locale con esito 0: cargo test debug e release 578 + 3 + 2;
+  perf-alloc 585 + 3 + 2; fuel 16 PASS; conti del fuel e delle
+  allocazioni invariati; clippy 36 e 76 avvisi.
+parti rinviate: nessuna
+
+PROMPT BREVE (NON PIU DA ESEGUIRE)
 Progetta INT-21: confronta compare-and-set e swap, specificando confronto,
 risultati, retry ed effetti. Evita callback Lisp sotto un lock non rientrante
 e preserva drop fuori lock. Prima il contratto, poi una sola primitiva.
@@ -1759,8 +1818,8 @@ LET-1: correzione presente: EOF dei simboli non genera token infiniti.
 LET-2: correzione presente: token non ammessi producono ParserError.
 LET-3: correzione presente: lettore iterativo e limite MAX_READ_DEPTH.
 LET-4: aperto -> RISP-11; politica delle conversioni -> RISP-24.
-LET-5: aperto -> RISP-12. #' resta una scelta; ?a non e una funzionalita
-       obbligatoria finche Risp non decide di avere caratteri come valori.
+LET-5: risolto -> RISP-12. #'X si legge (function X); ?a resta un simbolo
+       finche Risp non decide di avere caratteri come valori.
 LET-6: correzione presente: reset_after_error/discard_numeric_tail;
        il vecchio todo! e sostituito da UnexpectedToken.
 
@@ -1772,8 +1831,8 @@ INT-3: correzione presente: setq di nome assente usa set_root_variable.
        L'analogo problema nelle primitive sulle liste resta RISP-04.
 INT-4: ampiamente corretto: visita iterativa di cons/Form/Vector/Map,
        confronto, stampa, conversioni di sintassi e backquote strutturale.
-       Il main contiene regressioni dedicate. Non generalizzare la prova
-       agli oggetti runtime: ambito residuo RISP-26.
+       Il main contiene regressioni dedicate. Atomi, chiusure e ambienti
+       si liberano senza ricorsione da RISP-26.
 INT-5: correzione presente: dolist/dotimes consumano fuel per iterazione.
 INT-6: aperto, architetturale -> RISP-25; interner -> RISP-33; quote -> RISP-27.
 INT-7: correzione presente per eq/eql anche su Lambda, Primitive, Native,
@@ -1796,7 +1855,7 @@ INT-17: da separare in contratto linguistico -> RISP-24, con RISP-11.
 INT-18: aperto -> RISP-28. Il main restituisce ancora Form vuota.
 INT-19: aperto -> RISP-17. Un Env figlio da solo non basta per setq.
 INT-20: aperto -> RISP-29; messaggi locali bootstrap nel RISP-17.
-INT-21: funzionalita da progettare -> RISP-30; esempi -> RISP-22.
+INT-21: risolto -> RISP-30 (compare-and-set e swap); esempi -> RISP-22.
 INT-22: parziale: parametri delle lambda protetti; altri binding -> RISP-03.
 INT-23: correzione presente: function-doc restituisce nil sul caso residuale.
 INT-24: aperto, contratto da scegliere -> RISP-16.

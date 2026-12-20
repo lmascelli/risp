@@ -268,13 +268,19 @@ fn association_lists(report: &mut Report) {
             "assq-hit-20",
             "assq: last of 20 symbol keys",
             format!("(assq 'k{last} perf-symbol-alist)"),
-            LispExp::cons(LispExp::symbol(format!("k{last}")), LispExp::number(last as f64)),
+            LispExp::cons(
+                LispExp::symbol(format!("k{last}")),
+                LispExp::number(last as f64),
+            ),
         ),
         (
             "assoc-hit-20",
             "assoc: last of 20 string keys",
             format!("(assoc \"k{last}\" perf-string-alist)"),
-            LispExp::cons(LispExp::string(format!("k{last}")), LispExp::number(last as f64)),
+            LispExp::cons(
+                LispExp::string(format!("k{last}")),
+                LispExp::number(last as f64),
+            ),
         ),
     ] {
         let ast = fixture.0.parse(&source);
@@ -299,8 +305,16 @@ fn association_lists(report: &mut Report) {
         ));
     }
     for (key, label, source) in [
-        ("assq-miss", "assq: missing key", "(assq -1 perf-number-alist)"),
-        ("assoc-miss", "assoc: missing key", "(assoc -1 perf-number-alist)"),
+        (
+            "assq-miss",
+            "assq: missing key",
+            "(assq -1 perf-number-alist)",
+        ),
+        (
+            "assoc-miss",
+            "assoc: missing key",
+            "(assoc -1 perf-number-alist)",
+        ),
     ] {
         let ast = fixture.0.parse(source);
         let elapsed = repeat_elapsed(|| {

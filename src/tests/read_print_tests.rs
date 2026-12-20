@@ -349,8 +349,9 @@ mod tests {
         for (source, part) in [
             ("(lambda (x) x)", "#<lambda (x)>"),
             ("(make-atom 1)", "#<atom>"),
-            (r#"(string-to-number "inf")"#, "inf"),
-            (r#"(string-to-number "NaN")"#, "NaN"),
+            // Overflowing arithmetic, since string-to-number gives finite values only.
+            ("(* 1e308 10)", "inf"),
+            ("(- (* 1e308 10) (* 1e308 10))", "NaN"),
             (r#"(intern "a b")"#, "a b"),
             (r#"(intern "")"#, ""),
             (r#"(intern "12")"#, "12"),

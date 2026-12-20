@@ -1,4 +1,8 @@
 //! String primitives. Lengths and substring indices count Unicode scalar values, not bytes.
+//!
+//! Fuel: one unit per byte of the strings a primitive receives, paid before
+//! the work. `make-string` and `format`, whose result can be much larger than
+//! their arguments, pay for the bytes of the result instead.
 use super::*;
 
 const MAKE_STRING_DOC: &str = "(make-string COUNT STRING): Return COUNT copies of STRING's first \
@@ -34,10 +38,11 @@ fn primitive_make_string<T: LispContext>(
         .ok_or_else(|| {
             EvalError::RuntimeMessage("make-string: requested size is too large".into())
         })?;
-    // One unit per character, paid before anything is reserved or written: a
-    // budget that cannot pay refuses the request without allocating. A host
-    // without metering sets no limit here beyond the reservation.
-    charge(ctx, count)?;
+    // One unit per byte of the result, paid before anything is reserved or
+    // written: a budget that cannot pay refuses the request without
+    // allocating. A host without metering sets no limit here beyond the
+    // reservation.
+    charge(ctx, capacity)?;
 
     let mut result = String::new();
     result.try_reserve_exact(capacity).map_err(|_| {
@@ -59,9 +64,16 @@ const CONCAT_DOC: &str = "(concat &rest STRINGS): Concatenate STRINGS into a sin
 fn primitive_concat<T: LispContext>(
     args: &[LispExp<T>],
     _env: Arc<Env<T>>,
-    _ctx: &T,
+    ctx: &T,
 ) -> Result<LispExp<T>, EvalError<T>> {
-    let mut result = String::new();
+    // A first pass checks the arguments and pays for their bytes; the
+    // second copies them into a string of the exact size.
+    let mut size = 0usize;
+    for arg in args {
+        size = size.saturating_add(expect_string(arg)?.len());
+    }
+    charge(ctx, size)?;
+    let mut result = String::with_capacity(size);
     for arg in args {
         result.push_str(expect_string(arg)?);
     }
@@ -115,6 +127,7 @@ fn primitive_string_join<T: LispContext>(
         .ok_or_else(|| {
             EvalError::RuntimeMessage("string-join: requested size is too large".into())
         })?;
+    charge(ctx, capacity)?;
     let mut joined = String::new();
     joined.try_reserve_exact(capacity).map_err(|_| {
         EvalError::RuntimeMessage("string-join: unable to allocate the joined string".into())
@@ -137,12 +150,12 @@ const STRING_EQ_DOC: &str = "(string= STRING1 STRING2): Return t if STRING1 and 
 fn primitive_string_eq<T: LispContext>(
     args: &[LispExp<T>],
     _env: Arc<Env<T>>,
-    _ctx: &T,
+    ctx: &T,
 ) -> Result<LispExp<T>, EvalError<T>> {
     exact_arity(args, 2)?;
-    Ok(LispExp::boolean(
-        expect_string(&args[0])? == expect_string(&args[1])?,
-    ))
+    let (a, b) = (expect_string(&args[0])?, expect_string(&args[1])?);
+    charge(ctx, a.len() + b.len())?;
+    Ok(LispExp::boolean(a == b))
 }
 
 const STRING_LT_DOC: &str = "(string< STRING1 STRING2): Return t if STRING1 sorts before \
@@ -154,12 +167,12 @@ const STRING_LT_DOC: &str = "(string< STRING1 STRING2): Return t if STRING1 sort
 fn primitive_string_lt<T: LispContext>(
     args: &[LispExp<T>],
     _env: Arc<Env<T>>,
-    _ctx: &T,
+    ctx: &T,
 ) -> Result<LispExp<T>, EvalError<T>> {
     exact_arity(args, 2)?;
-    Ok(LispExp::boolean(
-        expect_string(&args[0])? < expect_string(&args[1])?,
-    ))
+    let (a, b) = (expect_string(&args[0])?, expect_string(&args[1])?);
+    charge(ctx, a.len() + b.len())?;
+    Ok(LispExp::boolean(a < b))
 }
 
 const STRING_DIFF_DOC: &str = "(string-diff BEFORE AFTER): Describe the smallest contiguous \
@@ -175,7 +188,7 @@ fn primitive_string_diff<T: LispContext>(
     exact_arity(args, 2)?;
     let before = expect_string(&args[0])?;
     let after = expect_string(&args[1])?;
-    ctx.consume_fuel(u32::try_from(before.len().saturating_add(after.len())).unwrap_or(u32::MAX))?;
+    charge(ctx, before.len() + after.len())?;
     let before: Vec<char> = before.chars().collect();
     let after: Vec<char> = after.chars().collect();
     let start = before
@@ -198,18 +211,22 @@ fn primitive_string_diff<T: LispContext>(
 
 const SUBSTRING_DOC: &str = "(substring STRING &optional START END): Return the substring \
                  of STRING from START (inclusive, default 0) to END \
-                 (exclusive, default the length of STRING). Negative indices \
-                 count from the end of STRING. Signals a runtime error if \
-                 START is after END.\n\n\
+                 (exclusive, default the length of STRING); nil also means the \
+                 default. Indices count characters, and negative ones count from \
+                 the end of STRING. An index that is not an integer signals \
+                 wrong-type-argument with data (integerp INDEX); START after END, \
+                 or either outside STRING, signals args-out-of-range with data \
+                 (STRING START END), as in Emacs.\n\n\
                  Example:\n\
                  (substring \"hello\" 1 3)  => \"el\"\n\
                  (substring \"hello\" -3)   => \"llo\"\n\
-                 (substring \"hello\" -3 -1) => \"ll\"";
+                 (substring \"hello\" -3 -1) => \"ll\"\n\
+                 (substring \"hello\" 2 9)   signals args-out-of-range";
 
 fn primitive_substring<T: LispContext>(
     args: &[LispExp<T>],
     _env: Arc<Env<T>>,
-    _ctx: &T,
+    ctx: &T,
 ) -> Result<LispExp<T>, EvalError<T>> {
     if args.is_empty() || args.len() > 3 {
         return Err(EvalError::WrongNumberOfArguments {
@@ -218,27 +235,36 @@ fn primitive_substring<T: LispContext>(
         });
     }
     let s = expect_string(&args[0])?;
+    charge(ctx, s.len())?;
     // Indices count characters. The slice is cut by byte offsets, so only the
     // result is allocated; in ASCII text a character is a byte.
     let ascii = s.is_ascii();
-    let len = if ascii { s.len() } else { s.chars().count() } as i64;
-    let normalize = |i: i64| -> i64 { if i < 0 { (len + i).max(0) } else { i.min(len) } };
-
-    let start = if args.len() >= 2 {
-        normalize(expect_number(&args[1])? as i64)
-    } else {
-        0
+    let len = if ascii { s.len() } else { s.chars().count() } as f64;
+    // An absent or nil index takes its default; a negative one counts from
+    // the end. Integers only, as in Emacs.
+    let index = |position: usize, default: f64| -> Result<f64, EvalError<T>> {
+        let Some(value) = args.get(position).filter(|value| !value.is_nil()) else {
+            return Ok(default);
+        };
+        let n = expect_number(value)?;
+        if n.fract() != 0.0 || !n.is_finite() {
+            return Err(EvalError::Signal {
+                symbol: LispExp::symbol("wrong-type-argument".into()),
+                data: LispExp::proper_list(vec![LispExp::symbol("integerp".into()), value.clone()]),
+            });
+        }
+        Ok(if n < 0.0 { len + n } else { n })
     };
-    let end = if args.len() == 3 {
-        normalize(expect_number(&args[2])? as i64)
-    } else {
-        len
-    };
-    if start > end {
-        return Err(EvalError::RuntimeMessage(
-            "Args out of range for substring".into(),
-        ));
+    let start = index(1, 0.0)?;
+    let end = index(2, len)?;
+    if !(0.0 <= start && start <= end && end <= len) {
+        let argument = |position: usize| args.get(position).cloned().unwrap_or_else(LispExp::nil);
+        return Err(EvalError::Signal {
+            symbol: LispExp::symbol("args-out-of-range".into()),
+            data: LispExp::proper_list(vec![args[0].clone(), argument(1), argument(2)]),
+        });
     }
+    let (start, end) = (start as i64, end as i64);
     let byte = |index: i64| -> usize {
         if ascii {
             index as usize
@@ -281,21 +307,28 @@ fn primitive_number_to_string<T: LispContext>(
     Ok(LispExp::string(format_number(expect_number(&args[0])?)))
 }
 
-const STRING_TO_NUMBER_DOC: &str = "(string-to-number STRING): Parse STRING as a number and \
-                 return it, ignoring leading/trailing whitespace. Returns 0 if \
-                 STRING cannot be parsed.\n\n\
+const STRING_TO_NUMBER_DOC: &str = "(string-to-number STRING): Return the number STRING \
+                 spells, ignoring leading and trailing whitespace. STRING must \
+                 be a number as the reader reads it: digits with an optional \
+                 sign, point and exponent. Anything else returns 0, including \
+                 inf, NaN, a value too large to be finite and a number followed \
+                 by other text.\n\n\
                  Example:\n\
                  (string-to-number \"42\")     => 42\n\
+                 (string-to-number \"1e3\")    => 1000\n\
+                 (string-to-number \"12abc\")  => 0\n\
                  (string-to-number \"nope\")   => 0";
 
 fn primitive_string_to_number<T: LispContext>(
     args: &[LispExp<T>],
     _env: Arc<Env<T>>,
-    _ctx: &T,
+    ctx: &T,
 ) -> Result<LispExp<T>, EvalError<T>> {
     exact_arity(args, 1)?;
+    let text = expect_string(&args[0])?;
+    charge(ctx, text.len())?;
     Ok(LispExp::number(
-        expect_string(&args[0])?.trim().parse().unwrap_or(0.0),
+        crate::parser::read_number(text.trim()).unwrap_or(0.0),
     ))
 }
 
@@ -307,10 +340,11 @@ const SYMBOL_NAME_DOC: &str = "(symbol-name SYMBOL): Return the name of SYMBOL a
 fn primitive_symbol_name<T: LispContext>(
     args: &[LispExp<T>],
     _env: Arc<Env<T>>,
-    _ctx: &T,
+    ctx: &T,
 ) -> Result<LispExp<T>, EvalError<T>> {
     exact_arity(args, 1)?;
     if let LispExp::Symbol(s) = &args[0] {
+        charge(ctx, s.len())?;
         Ok(LispExp::string(s.to_string()))
     } else {
         Err(EvalError::WrongArgumentType {
@@ -327,10 +361,12 @@ const INTERN_DOC: &str = "(intern STRING): Return the symbol named STRING.\n\n\
 fn primitive_intern<T: LispContext>(
     args: &[LispExp<T>],
     _env: Arc<Env<T>>,
-    _ctx: &T,
+    ctx: &T,
 ) -> Result<LispExp<T>, EvalError<T>> {
     exact_arity(args, 1)?;
-    Ok(LispExp::symbol(expect_string(&args[0])?.to_owned()))
+    let name = expect_string(&args[0])?;
+    charge(ctx, name.len())?;
+    Ok(LispExp::symbol(name.to_owned()))
 }
 
 const SPLIT_STRING_DOC: &str = "(split-string STRING &optional SEPARATORS): Split STRING into \
@@ -346,7 +382,7 @@ const SPLIT_STRING_DOC: &str = "(split-string STRING &optional SEPARATORS): Spli
 fn primitive_split_string<T: LispContext>(
     args: &[LispExp<T>],
     _env: Arc<Env<T>>,
-    _ctx: &T,
+    ctx: &T,
 ) -> Result<LispExp<T>, EvalError<T>> {
     if args.is_empty() || args.len() > 2 {
         return Err(EvalError::WrongNumberOfArguments {
@@ -357,6 +393,7 @@ fn primitive_split_string<T: LispContext>(
     let s = expect_string(&args[0])?;
     let parts: Vec<LispExp<T>> = if args.len() == 2 {
         let sep = expect_string(&args[1])?;
+        charge(ctx, s.len() + sep.len())?;
         if sep.is_empty() {
             s.chars().map(|c| LispExp::string(c.to_string())).collect()
         } else {
@@ -365,6 +402,7 @@ fn primitive_split_string<T: LispContext>(
                 .collect()
         }
     } else {
+        charge(ctx, s.len())?;
         s.split_whitespace()
             .map(|p| LispExp::string(p.to_string()))
             .collect()
@@ -397,34 +435,37 @@ const STRING_TRIM_RIGHT_DOC: &str = "(string-trim-right STRING): Return STRING w
 /// Not `string_op!`: the trims answer a borrowed slice, not a `String`.
 fn trimmed<T: LispContext>(
     args: &[LispExp<T>],
+    ctx: &T,
     trim: fn(&str) -> &str,
 ) -> Result<LispExp<T>, EvalError<T>> {
     exact_arity(args, 1)?;
-    Ok(LispExp::string(trim(expect_string(&args[0])?).to_string()))
+    let text = expect_string(&args[0])?;
+    charge(ctx, text.len())?;
+    Ok(LispExp::string(trim(text).to_string()))
 }
 
 fn primitive_string_trim<T: LispContext>(
     args: &[LispExp<T>],
     _env: Arc<Env<T>>,
-    _ctx: &T,
+    ctx: &T,
 ) -> Result<LispExp<T>, EvalError<T>> {
-    trimmed(args, str::trim)
+    trimmed(args, ctx, str::trim)
 }
 
 fn primitive_string_trim_left<T: LispContext>(
     args: &[LispExp<T>],
     _env: Arc<Env<T>>,
-    _ctx: &T,
+    ctx: &T,
 ) -> Result<LispExp<T>, EvalError<T>> {
-    trimmed(args, str::trim_start)
+    trimmed(args, ctx, str::trim_start)
 }
 
 fn primitive_string_trim_right<T: LispContext>(
     args: &[LispExp<T>],
     _env: Arc<Env<T>>,
-    _ctx: &T,
+    ctx: &T,
 ) -> Result<LispExp<T>, EvalError<T>> {
-    trimmed(args, str::trim_end)
+    trimmed(args, ctx, str::trim_end)
 }
 
 const FORMAT_DOC: &str = "(format STRING &rest OBJECTS): Format OBJECTS according to \
@@ -439,7 +480,7 @@ const FORMAT_DOC: &str = "(format STRING &rest OBJECTS): Format OBJECTS accordin
 fn primitive_format<T: LispContext>(
     args: &[LispExp<T>],
     _env: Arc<Env<T>>,
-    _ctx: &T,
+    ctx: &T,
 ) -> Result<LispExp<T>, EvalError<T>> {
     some_arguments(args)?;
     let fmt = expect_string(&args[0])?;
@@ -495,6 +536,8 @@ fn primitive_format<T: LispContext>(
             result.push(c);
         }
     }
+    // The size is known only once the directives are filled in.
+    charge(ctx, result.len())?;
     Ok(LispExp::string(result))
 }
 

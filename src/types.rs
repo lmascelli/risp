@@ -3,7 +3,7 @@
 use super::{Env, EvalError, LispContext, LispExp, is_container, take_container};
 use std::collections::{HashMap, hash_map};
 use std::ops::Deref;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, PoisonError, RwLock};
 use std::vec;
 
 /// A runtime list cell whose tail may be another cell or any Lisp value.
@@ -58,6 +58,20 @@ enum Cursor<T: LispContext> {
     Pair(Option<LispExp<T>>, Option<LispExp<T>>),
     Values(vec::IntoIter<LispExp<T>>),
     Entries(hash_map::IntoValues<String, LispExp<T>>),
+    /// A released closure: its body, then the scope it captured.
+    Closure(vec::IntoIter<LispExp<T>>, Option<Arc<Env<T>>>),
+    /// A released scope: variables, functions and macros, then its parent.
+    Scope(
+        [hash_map::IntoValues<String, LispExp<T>>; 3],
+        Option<Arc<Env<T>>>,
+    ),
+}
+
+/// A child handed to the drain: a value, or a scope reached from a closure
+/// or from a child scope.
+enum Owned<T: LispContext> {
+    Value(LispExp<T>),
+    Scope(Arc<Env<T>>),
 }
 
 impl<T: LispContext> Cursor<T> {
@@ -66,23 +80,57 @@ impl<T: LispContext> Cursor<T> {
             Self::Pair(car, cdr) => car.is_some() || cdr.is_some(),
             Self::Values(values) => values.len() != 0,
             Self::Entries(values) => values.len() != 0,
+            Self::Closure(body, env) => body.len() != 0 || env.is_some(),
+            Self::Scope(tables, parent) => {
+                tables.iter().any(|table| table.len() != 0) || parent.is_some()
+            }
         }
     }
 
-    /// Release nonstructural values directly; return only a structural child.
-    fn next_container(&mut self) -> Option<LispExp<T>> {
+    /// Release values that own nothing directly; return only a child that may.
+    fn next_container(&mut self) -> Option<Owned<T>> {
         loop {
             let value = match self {
                 Self::Pair(car, cdr) => car.take().or_else(|| cdr.take()),
                 Self::Values(values) => values.next(),
                 Self::Entries(values) => values.next(),
+                Self::Closure(body, env) => match body.next() {
+                    Some(value) => Some(value),
+                    None => return env.take().map(Owned::Scope),
+                },
+                Self::Scope(tables, parent) => match tables.iter_mut().find_map(Iterator::next) {
+                    Some(value) => Some(value),
+                    None => return parent.take().map(Owned::Scope),
+                },
             }?;
             if is_container(&value) {
-                return Some(value);
+                return Some(Owned::Value(value));
             }
             drop(value);
         }
     }
+}
+
+/// Move a scope's bindings and parent into a cursor, leaving it empty.
+/// Properties stay: only a root has them, and roots do not form chains.
+fn scope_parts<T: LispContext>(env: &mut Env<T>) -> Cursor<T> {
+    let table = |lock: &mut RwLock<HashMap<String, LispExp<T>>>| {
+        std::mem::take(lock.get_mut().unwrap_or_else(PoisonError::into_inner)).into_values()
+    };
+    Cursor::Scope(
+        [
+            table(&mut env.variables),
+            table(&mut env.functions),
+            table(&mut env.macros),
+        ],
+        env.parent.take(),
+    )
+}
+
+/// The value of an atom that has no other owner, if it may own further values.
+fn atom_contents<T: LispContext>(atom: &mut SharedAtom<T>) -> Option<LispExp<T>> {
+    let lock = Arc::get_mut(&mut atom.0)?;
+    take_container(lock.get_mut().unwrap_or_else(PoisonError::into_inner))
 }
 
 fn drain<T: LispContext>(mut current: Cursor<T>) {
@@ -102,18 +150,25 @@ fn drain<T: LispContext>(mut current: Cursor<T>) {
         };
 
         let child = match value {
-            LispExp::Cons(cell) => Arc::into_inner(cell).map(|mut owned| {
+            Owned::Value(LispExp::Cons(cell)) => Arc::into_inner(cell).map(|mut owned| {
                 // The emptied cell's own Drop sees no structural children.
                 Cursor::Pair(
                     take_container(&mut owned.car),
                     take_container(&mut owned.cdr),
                 )
             }),
-            LispExp::Form(items) | LispExp::Vector(items) => Arc::into_inner(items)
+            Owned::Value(LispExp::Form(items) | LispExp::Vector(items)) => Arc::into_inner(items)
                 .map(|mut owned| Cursor::Values(std::mem::take(&mut owned.0).into_iter())),
-            LispExp::Map(map) => Arc::into_inner(map)
+            Owned::Value(LispExp::Map(map)) => Arc::into_inner(map)
                 .map(|mut owned| Cursor::Entries(std::mem::take(&mut owned.0).into_values())),
-            _ => None,
+            Owned::Value(LispExp::Atom(mut atom)) => {
+                atom_contents(&mut atom).map(|value| Cursor::Pair(Some(value), None))
+            }
+            Owned::Value(LispExp::Lambda(lambda)) => Arc::into_inner(lambda)
+                .map(|Lambda { body, env, .. }| Cursor::Closure(body.into_iter(), Some(env))),
+            // The emptied scope's own Drop finds nothing left to release.
+            Owned::Scope(env) => Arc::into_inner(env).map(|mut env| scope_parts(&mut env)),
+            Owned::Value(_) => None,
         };
 
         if let Some(child) = child {
@@ -189,6 +244,28 @@ pub struct Lambda<T: LispContext> {
 /// A mutable Lisp value shared through a read/write lock. Equality uses allocation identity.
 #[derive(Clone, Debug)]
 pub struct SharedAtom<T: LispContext>(pub Arc<RwLock<LispExp<T>>>);
+
+/// The last owner of an atom releases its value through the iterative drain,
+/// so an atom holding an atom holding an atom does not recurse. While a weak
+/// reference to the lock exists the value is released by ordinary drop.
+impl<T: LispContext> Drop for SharedAtom<T> {
+    fn drop(&mut self) {
+        if let Some(value) = atom_contents(self) {
+            drain(Cursor::Pair(Some(value), None));
+        }
+    }
+}
+
+/// A scope releases its bindings and parent through the iterative drain, so
+/// chains of scopes and of closures that capture them do not recurse.
+impl<T: LispContext> Drop for Env<T> {
+    fn drop(&mut self) {
+        let parts = scope_parts(self);
+        if parts.has_remaining() {
+            drain(parts);
+        }
+    }
+}
 
 impl<T: LispContext> PartialEq for SharedAtom<T> {
     fn eq(&self, other: &Self) -> bool {

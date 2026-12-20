@@ -15,7 +15,7 @@ DESCRIPTION
     parameters; native signatures are in their documentation strings.
     In rsedit, C-h f on a function name opens its help.
 
-    There are 114 base function names, including aliases, and 28 special
+    There are 116 base function names, including aliases, and 29 special
     form names in this version. Native functions supplied by an embedding
     application are not included.
 
@@ -172,6 +172,10 @@ MUTABLE SHARED VALUES
         deref                     read the value held by an atom
         reset                     replace an atom's value; return the new
                                   value
+        compare-and-set           replace an atom's value only if it is
+                                  still eq to an expected one; t or nil
+        swap                      replace an atom's value with a function of
+                                  it, retrying if another thread changed it
 
 FIBERS AND NON-LOCAL EXITS
         resume                    run a fiber until suspension or completion
@@ -186,6 +190,9 @@ SPECIAL FORMS
 
 QUOTING AND TEMPLATES
         quote                     return its argument without evaluating it
+        function                  return a function name, or close a lambda
+                                  expression over the current environment;
+                                  #'X reads as (function X)
         backquote                 construct a template, evaluating unquotes
 
 CONDITIONALS AND EVALUATION ORDER
@@ -339,10 +346,12 @@ CURRENT BEHAVIOR
     display formatting. It copies backslashes literally; the reader handles
     escapes in string literals. %d truncates a finite number toward zero.
 
-    string-to-number currently accepts the forms recognized by Rust's f64
-    parser, including scientific notation and non-finite values. The Lisp
-    reader does not accept all of those same numeric spellings. substring
-    clamps out-of-range indices after interpreting negative ones from the end.
+    string-to-number accepts exactly the numbers the reader reads, with
+    whitespace around them; anything else, including inf, NaN and a number
+    followed by other text, returns 0. substring takes integer indices
+    inside the string, negative ones counted from the end, as in Emacs: an
+    index that is not an integer signals wrong-type-argument, and one
+    outside the string, or START after END, signals args-out-of-range.
 
 SEE ALSO
     (function-doc 'NAME), (variable-doc 'NAME), (function-arglist 'NAME),

@@ -65,10 +65,12 @@ macro_rules! string_op {
         fn $name<T: LispContext>(
             args: &[LispExp<T>],
             _env: Arc<Env<T>>,
-            _ctx: &T,
+            ctx: &T,
         ) -> Result<LispExp<T>, EvalError<T>> {
             exact_arity(args, 1)?;
-            Ok(LispExp::string(expect_string(&args[0])?.$method()))
+            let text = expect_string(&args[0])?;
+            charge(ctx, text.len())?;
+            Ok(LispExp::string(text.$method()))
         }
     };
 }
@@ -169,20 +171,40 @@ fn charged_nth<T: LispContext>(
     Ok(LispExp::nil())
 }
 
-/// Whether `items` holds an element `equal` to `item`, charging one fuel unit
-/// per comparison. A comparison is one unit however deep the elements are.
+/// Whether `a` and `b` are `equal`, charging one fuel unit per pair of nodes
+/// compared: comparing two atoms costs one unit, two long lists one per
+/// element and cell visited before they differ.
+fn charged_equal<T: LispContext>(
+    a: &LispExp<T>,
+    b: &LispExp<T>,
+    ctx: &T,
+) -> Result<bool, EvalError<T>> {
+    a.equal_visiting(b, || charge(ctx, 1))
+}
+
+/// Whether `items` holds an element `equal` to `item`, charging each
+/// comparison as `charged_equal` does: at least one unit per element.
 fn charged_contains<T: LispContext>(
     items: &[LispExp<T>],
     item: &LispExp<T>,
     ctx: &T,
 ) -> Result<bool, EvalError<T>> {
     for candidate in items {
-        charge(ctx, 1)?;
-        if candidate == item {
+        if charged_equal(candidate, item, ctx)? {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// The `eq` comparison for `find_member` and `find_assoc`: one fuel unit.
+fn charged_eq<T: LispContext>(
+    a: &LispExp<T>,
+    b: &LispExp<T>,
+    ctx: &T,
+) -> Result<bool, EvalError<T>> {
+    charge(ctx, 1)?;
+    Ok(predicates::is_eq(a, b))
 }
 
 /// Collect a list or vector argument, charging one fuel unit per element.
@@ -244,10 +266,7 @@ fn expect_string<T: LispContext>(exp: &LispExp<T>) -> Result<&str, EvalError<T>>
 fn format_number(n: f64) -> String {
     const EXACT_INTEGER_LIMIT: f64 = 9_007_199_254_740_992.0;
 
-    if n.is_finite()
-        && n.fract() == 0.0
-        && n.abs() < EXACT_INTEGER_LIMIT
-    {
+    if n.is_finite() && n.fract() == 0.0 && n.abs() < EXACT_INTEGER_LIMIT {
         format!("{}", n as i64)
     } else {
         format!("{}", n)
@@ -344,13 +363,14 @@ pub(crate) fn resolve_function<T: LispContext>(
 
 /// Return the first entry of an association list whose car matches the key.
 ///
-/// Walks the cells in place, as `find_member` does, charging one fuel unit per
-/// entry visited rather than copying the list first. Entries that are not cons
-/// cells are skipped, and a dotted tail is not an entry.
+/// Walks the cells in place, as `find_member` does, rather than copying the
+/// list first. `matches` pays for each comparison, at least one fuel unit; an
+/// entry that is not a cons cell costs one unit and is skipped, and a dotted
+/// tail is not an entry.
 fn find_assoc<T: LispContext>(
     args: &[LispExp<T>],
     ctx: &T,
-    matches: impl Fn(&LispExp<T>, &LispExp<T>) -> bool,
+    matches: impl Fn(&LispExp<T>, &LispExp<T>, &T) -> Result<bool, EvalError<T>>,
 ) -> Result<LispExp<T>, EvalError<T>> {
     exact_arity(args, 2)?;
     if !is_list_value(&args[1]) {
@@ -361,10 +381,12 @@ fn find_assoc<T: LispContext>(
     }
     let mut tail = &args[1];
     while let LispExp::Cons(cell) = tail {
-        charge(ctx, 1)?;
         let hit = match &cell.car {
-            LispExp::Cons(entry) => matches(&entry.car, &args[0]),
-            _ => false,
+            LispExp::Cons(entry) => matches(&entry.car, &args[0], ctx)?,
+            _ => {
+                charge(ctx, 1)?;
+                false
+            }
         };
         if hit {
             return Ok(cell.car.clone());
@@ -374,10 +396,12 @@ fn find_assoc<T: LispContext>(
     Ok(LispExp::nil())
 }
 
+/// The tail of a list starting at the first element that `matches` the item;
+/// `matches` pays for each comparison, at least one fuel unit per cell.
 fn find_member<T: LispContext>(
     args: &[LispExp<T>],
     ctx: &T,
-    matches: impl Fn(&LispExp<T>, &LispExp<T>) -> bool,
+    matches: impl Fn(&LispExp<T>, &LispExp<T>, &T) -> Result<bool, EvalError<T>>,
 ) -> Result<LispExp<T>, EvalError<T>> {
     exact_arity(args, 2)?;
     if !is_list_value(&args[1]) {
@@ -388,8 +412,7 @@ fn find_member<T: LispContext>(
     }
     let mut tail = &args[1];
     while let LispExp::Cons(cell) = tail {
-        charge(ctx, 1)?;
-        if matches(&cell.car, &args[0]) {
+        if matches(&cell.car, &args[0], ctx)? {
             return Ok(tail.clone());
         }
         tail = &cell.cdr;

@@ -1,9 +1,6 @@
 #![cfg(test)]
 
-use crate::{
-    Env, EvalError, LispContext, LispExp, Parser, call_callable, eval,
-    setup_base_env,
-};
+use crate::{Env, EvalError, LispContext, LispExp, Parser, call_callable, eval, setup_base_env};
 use std::{
     io::Read,
     process::{Child, Command, Stdio},
@@ -52,22 +49,13 @@ fn missing_alias_target_reports_its_name() {
 
     env.set_function("a".into(), LispExp::symbol("missing".into()));
 
-    let result =
-        call_callable(&LispExp::symbol("a".into()), &[], env, &Host);
+    let result = call_callable(&LispExp::symbol("a".into()), &[], env, &Host);
 
-    assert_eq!(
-        result,
-        Err(EvalError::UndefinedFunction("missing".into()))
-    );
+    assert_eq!(result, Err(EvalError::UndefinedFunction("missing".into())));
 }
 
-fn eval_source(
-    source: &str,
-    env: Arc<Env<Host>>,
-) -> Result<LispExp<Host>, EvalError<Host>> {
-    let form = Parser::new(source)
-        .next::<Host>()
-        .expect("parse test form");
+fn eval_source(source: &str, env: Arc<Env<Host>>) -> Result<LispExp<Host>, EvalError<Host>> {
+    let form = Parser::new(source).next::<Host>().expect("parse test form");
     eval(&form, env, &Host)
 }
 
@@ -109,10 +97,7 @@ fn named_call_through_alias_keeps_tail_calls() {
     env.set_function("down".into(), LispExp::symbol("countdown".into()));
 
     // Deep enough to exceed the evaluation depth limit without the trampoline.
-    assert_eq!(
-        eval_source("(down 10000)", env),
-        Ok(LispExp::number(42.0))
-    );
+    assert_eq!(eval_source("(down 10000)", env), Ok(LispExp::number(42.0)));
 }
 
 #[test]
@@ -148,8 +133,7 @@ impl Drop for ChildGuard {
 }
 
 fn assert_cycle_rejected(case: &str) {
-    let executable =
-        std::env::current_exe().expect("locate unit-test executable");
+    let executable = std::env::current_exe().expect("locate unit-test executable");
 
     let mut child = ChildGuard(
         Command::new(executable)
@@ -171,9 +155,7 @@ fn assert_cycle_rejected(case: &str) {
     let timeout = Duration::from_secs(5);
 
     let status = loop {
-        if let Some(status) =
-            child.0.try_wait().expect("poll alias-cycle probe")
-        {
+        if let Some(status) = child.0.try_wait().expect("poll alias-cycle probe") {
             break status;
         }
 
@@ -225,20 +207,14 @@ fn assert_cycle_rejected(case: &str) {
 #[test]
 #[ignore = "invoked only by the parent tests in a subprocess"]
 fn alias_cycle_probe() {
-    let case =
-        std::env::var(CASE_ENV).expect("probe case supplied by parent");
+    let case = std::env::var(CASE_ENV).expect("probe case supplied by parent");
     let env = environment();
 
     let result = match case.as_str() {
         "self" => {
             env.set_function("a".into(), LispExp::symbol("a".into()));
 
-            call_callable(
-                &LispExp::symbol("a".into()),
-                &[],
-                env,
-                &Host,
-            )
+            call_callable(&LispExp::symbol("a".into()), &[], env, &Host)
         }
 
         "mutual" => {
@@ -268,10 +244,7 @@ fn alias_cycle_probe() {
         _ => panic!("unknown probe case: {case}"),
     };
 
-    assert_eq!(
-        result,
-        Err(EvalError::UncorrectFunctionDefinition)
-    );
+    assert_eq!(result, Err(EvalError::UncorrectFunctionDefinition));
 
     println!("{PROBE_OK}");
 }

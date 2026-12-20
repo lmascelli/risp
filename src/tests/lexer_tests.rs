@@ -46,7 +46,10 @@ mod test {
                 vec![Token::String("value".into()), Token::Symbol("tail".into())],
             ),
             ("'tail", vec![Token::Quote, Token::Symbol("tail".into())]),
-            ("`tail", vec![Token::BackQuote, Token::Symbol("tail".into())]),
+            (
+                "`tail",
+                vec![Token::BackQuote, Token::Symbol("tail".into())],
+            ),
             (",tail", vec![Token::Comma, Token::Symbol("tail".into())]),
             (",@tail", vec![Token::CommaAt, Token::Symbol("tail".into())]),
         ] {
@@ -62,8 +65,11 @@ mod test {
     #[test]
     fn symbol_cr_and_crlf_boundaries_preserve_comments() {
         for source in [
-            "left\rright", "left\r\nright", "left; ignored\r\nright",
-            "left\r; ignored\r\nright", "left; ignored\nright",
+            "left\rright",
+            "left\r\nright",
+            "left; ignored\r\nright",
+            "left\r; ignored\r\nright",
+            "left; ignored\nright",
         ] {
             assert_eq!(
                 lex_all(source),
@@ -80,9 +86,18 @@ mod test {
     fn numeric_error_recovery_preserves_reader_delimiters() {
         for bad in ["1.2.3junk", "1e2.3junk"] {
             for suffix in [
-                r#""value"tail"#, "'tail", "`tail", ",tail", ",@tail",
-                "'; ignored\r\ntail", "; ignored\r\ntail", "\rtail", "\r\ntail",
-                "()tail", "[]tail", "{}tail",
+                r#""value"tail"#,
+                "'tail",
+                "`tail",
+                ",tail",
+                ",@tail",
+                "'; ignored\r\ntail",
+                "; ignored\r\ntail",
+                "\rtail",
+                "\r\ntail",
+                "()tail",
+                "[]tail",
+                "{}tail",
             ] {
                 let source = format!("{bad}{suffix}");
                 let mut parser = Parser::new(&source);
@@ -129,7 +144,11 @@ mod test {
         for suffix in ["", " ", "\t", "\n", "\r", "; comment", "()", "[]", "{}"] {
             let source = format!("{atom}{suffix}");
             let mut parser = Parser::new(&source);
-            assert_eq!(parser.next_token(), Ok(Some(expected.clone())), "{source:?}");
+            assert_eq!(
+                parser.next_token(),
+                Ok(Some(expected.clone())),
+                "{source:?}"
+            );
             for token in lex_all(suffix).unwrap() {
                 assert_eq!(parser.next_token(), Ok(Some(token)), "{source:?}");
             }
@@ -165,9 +184,9 @@ mod test {
     #[test]
     fn test_incomplete_exponents_and_alphanumeric_symbols() {
         for source in [
-            "+", "-", "1+", "1-", "1-2", "inf", "NaN", "e5", "abc123",
-            "123abc", "1.5a", "+5foo", ".9foo", "1e3foo", "1e309foo", "1e", "1E",
-            "1e+", "1e-", "+1E+", "-.9e-", "1.e", "1e++2",
+            "+", "-", "1+", "1-", "1-2", "inf", "NaN", "e5", "abc123", "123abc", "1.5a", "+5foo",
+            ".9foo", "1e3foo", "1e309foo", "1e", "1E", "1e+", "1e-", "+1E+", "-.9e-", "1.e",
+            "1e++2",
         ] {
             assert_atom_at_boundaries(source, Token::Symbol(source.into()));
         }
@@ -177,7 +196,14 @@ mod test {
     fn test_nonfinite_numbers_are_rejected_without_losing_delimiters() {
         let huge_integer = "9".repeat(400);
         let huge_decimal = format!("{huge_integer}.0");
-        for atom in ["1e309", "-1e309", "+1E309", "1.8e308", &huge_integer, &huge_decimal] {
+        for atom in [
+            "1e309",
+            "-1e309",
+            "+1E309",
+            "1.8e308",
+            &huge_integer,
+            &huge_decimal,
+        ] {
             for suffix in ["", " ", "; comment\n7", "() 7", "[] 7", "{} 7"] {
                 let source = format!("{atom}{suffix}");
                 let mut parser = Parser::new(&source);

@@ -232,11 +232,42 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "#' is a separate choice (doc/todo.txt, RISP-12 and LET-5)"]
-    fn sharp_quote_reads_as_quote() {
+    fn sharp_quote_reads_as_function() {
         assert_eq!(
             read("#'car"),
-            Ok(LispExp::form(vec![sym("quote"), sym("car")]))
+            Ok(LispExp::form(vec![sym("function"), sym("car")]))
+        );
+        // The lambda after #' stays code, so it can become a closure.
+        assert_eq!(
+            read("#'(lambda (x) x)"),
+            Ok(LispExp::form(vec![
+                sym("function"),
+                LispExp::form(vec![sym("lambda"), LispExp::form(vec![sym("x")]), sym("x")]),
+            ]))
+        );
+        // Under a quote it is data, like a nested 'x.
+        assert_eq!(
+            read("'#'car"),
+            Ok(LispExp::form(vec![
+                sym("quote"),
+                LispExp::proper_list(vec![sym("function"), sym("car")]),
+            ]))
+        );
+    }
+
+    #[test]
+    fn sharp_quote_is_a_prefix_only_after_a_lone_sharp() {
+        // After other characters the quote ends the symbol, as it does for a#.
+        let mut parser = Parser::new("a#'b # 'c");
+        assert_eq!(parser.next::<()>(), Ok(sym("a#")));
+        assert_eq!(
+            parser.next::<()>(),
+            Ok(LispExp::form(vec![sym("quote"), sym("b")]))
+        );
+        assert_eq!(parser.next::<()>(), Ok(sym("#")));
+        assert_eq!(
+            parser.next::<()>(),
+            Ok(LispExp::form(vec![sym("quote"), sym("c")]))
         );
     }
 

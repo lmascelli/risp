@@ -460,6 +460,28 @@ fn eval_special_form_or_call_step<T: LispContext>(
             }
         }
 
+        // `#'X` reads as (function X). A lambda expression becomes a closure
+        // over the current environment; anything else is returned as data,
+        // as quote would return it.
+        "function" => {
+            if args.len() != 1 {
+                return Err(EvalError::WrongNumberOfArguments {
+                    expected: 1,
+                    got: args.len(),
+                });
+            }
+            let head = match &args[0] {
+                LispExp::Form(items) => items.first(),
+                LispExp::Cons(cell) => Some(&cell.car),
+                _ => None,
+            };
+            if matches!(head, Some(LispExp::Symbol(name)) if name.as_str() == "lambda") {
+                Ok(EvalStep::TailCall(args[0].clone(), env))
+            } else {
+                Ok(EvalStep::Done(form_to_data(&args[0])))
+            }
+        }
+
         "if" => {
             if args.len() < 1 {
                 Err(EvalError::IfNoConditionProvided)
@@ -1203,8 +1225,6 @@ fn parse_let_binding<T: LispContext>(
     }
 }
 
-
-
 /// Dispatches a call whose head is a bare symbol: if the symbol names a
 /// macro, expand it (with its arguments left unevaluated) and evaluate the
 /// expansion in the *calling* environment; otherwise fall back to a normal
@@ -1250,8 +1270,7 @@ fn eval_backquote<T: LispContext>(
     }
 
     fn is_tagged<T: LispContext>(list: &[LispExp<T>], tag: &str) -> bool {
-        list.len() == 2
-            && matches!(&list[0], LispExp::Symbol(name) if name.as_str() == tag)
+        list.len() == 2 && matches!(&list[0], LispExp::Symbol(name) if name.as_str() == tag)
     }
 
     if !matches!(
@@ -1321,7 +1340,12 @@ fn eval_backquote<T: LispContext>(
                         .map(|(key, value)| (key.clone(), value))
                         .unzip();
                     pending.push(Task::FinishMap(keys));
-                    pending.extend(values.into_iter().rev().map(|value| Task::Visit(value, depth)));
+                    pending.extend(
+                        values
+                            .into_iter()
+                            .rev()
+                            .map(|value| Task::Visit(value, depth)),
+                    );
                 }
 
                 other => converted.push(other.clone()),

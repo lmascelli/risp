@@ -53,11 +53,11 @@ mod utils;
 
 pub use context::LispContext;
 pub use environment::{Env, VARIABLE_DOCUMENTATION};
-pub use error::{EvalError};
+pub use error::EvalError;
 pub use eval::{eval, resume_frames};
 pub use fuel::measure;
-pub use json::{JsonError, parse_json, write_json};
 pub use fuel::{DEFAULT_FUEL, FuelMeter, FuelScope, set_remaining};
+pub use json::{JsonError, parse_json, write_json};
 pub use lispexp::LispExp;
 pub use parser::{Parser, ParserError, form_to_data};
 pub use printer::{Unreadable, write_readable};

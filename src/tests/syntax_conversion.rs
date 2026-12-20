@@ -1,9 +1,7 @@
 #![cfg(test)]
 
-use crate::{
-    Env, EvalError, LispContext, LispExp, eval, form_to_data, setup_base_env,
-};
 use crate::utils::data_to_form;
+use crate::{Env, EvalError, LispContext, LispExp, eval, form_to_data, setup_base_env};
 use std::{
     collections::HashMap,
     io::Read,
@@ -32,10 +30,7 @@ fn data_to_form_preserves_order_and_vector_structure() {
         LispExp::proper_list(vec![
             symbol("+"),
             LispExp::number(20.0),
-            LispExp::proper_list(vec![
-                symbol("identity"),
-                LispExp::number(22.0),
-            ]),
+            LispExp::proper_list(vec![symbol("identity"), LispExp::number(22.0)]),
         ]),
         LispExp::vec(vec![]),
     ]);
@@ -44,10 +39,7 @@ fn data_to_form_preserves_order_and_vector_structure() {
         LispExp::form(vec![
             symbol("+"),
             LispExp::number(20.0),
-            LispExp::form(vec![
-                symbol("identity"),
-                LispExp::number(22.0),
-            ]),
+            LispExp::form(vec![symbol("identity"), LispExp::number(22.0)]),
         ]),
         LispExp::vec(vec![]),
     ]);
@@ -57,10 +49,7 @@ fn data_to_form_preserves_order_and_vector_structure() {
 
 #[test]
 fn data_to_form_preserves_quoted_improper_data() {
-    let payload = LispExp::improper_list(
-        vec![symbol("a")],
-        LispExp::number(42.0),
-    );
+    let payload = LispExp::improper_list(vec![symbol("a")], LispExp::number(42.0));
     let data = LispExp::proper_list(vec![symbol("quote"), payload.clone()]);
 
     assert_eq!(
@@ -71,15 +60,9 @@ fn data_to_form_preserves_quoted_improper_data() {
 
 #[test]
 fn data_to_form_rejects_improper_code_lists() {
-    let data = LispExp::improper_list(
-        vec![symbol("identity")],
-        LispExp::number(42.0),
-    );
+    let data = LispExp::improper_list(vec![symbol("identity")], LispExp::number(42.0));
 
-    assert_eq!(
-        data_to_form(&data),
-        Err(EvalError::UnvalidFunctionCall),
-    );
+    assert_eq!(data_to_form(&data), Err(EvalError::UnvalidFunctionCall),);
     assert_eq!(
         data_to_form(&LispExp::vec(vec![data])),
         Err(EvalError::UnvalidFunctionCall),
@@ -117,9 +100,7 @@ fn form_to_data_visits_vectors_and_maps() {
 
 #[test]
 fn conversions_preserve_containers_outside_their_scope() {
-    let data = LispExp::proper_list(vec![LispExp::form(vec![
-        LispExp::<Host>::number(42.0),
-    ])]);
+    let data = LispExp::proper_list(vec![LispExp::form(vec![LispExp::<Host>::number(42.0)])]);
     assert_eq!(form_to_data(&data), data);
 
     let syntax = LispExp::form(vec![data.clone()]);
@@ -152,28 +133,24 @@ impl Drop for ChildGuard {
 
 fn assert_deep_conversion(case: &str) {
     let mut child = ChildGuard(
-        Command::new(
-            std::env::current_exe().expect("locate unit-test executable"),
-        )
-        .args([
-            "--exact",
-            PROBE_TEST,
-            "--ignored",
-            "--nocapture",
-            "--test-threads=1",
-        ])
-        .env(CASE_ENV, case)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start deep-conversion probe"),
+        Command::new(std::env::current_exe().expect("locate unit-test executable"))
+            .args([
+                "--exact",
+                PROBE_TEST,
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CASE_ENV, case)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start deep-conversion probe"),
     );
 
     let started = Instant::now();
     let status = loop {
-        if let Some(status) =
-            child.0.try_wait().expect("poll deep-conversion probe")
-        {
+        if let Some(status) = child.0.try_wait().expect("poll deep-conversion probe") {
             break status;
         }
 
@@ -188,10 +165,20 @@ fn assert_deep_conversion(case: &str) {
     let mut stdout = String::new();
     let mut stderr = String::new();
 
-    child.0.stdout.take().unwrap()
-        .read_to_string(&mut stdout).unwrap();
-    child.0.stderr.take().unwrap()
-        .read_to_string(&mut stderr).unwrap();
+    child
+        .0
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut stdout)
+        .unwrap();
+    child
+        .0
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
 
     assert!(
         status.success(),
@@ -218,10 +205,7 @@ fn deep_conversion_probe() {
             let env = Env::new_root();
             setup_base_env(env.clone());
 
-            assert_eq!(
-                eval(&data, env, &Host),
-                Err(EvalError::EvalDepthExceeded),
-            );
+            assert_eq!(eval(&data, env, &Host), Err(EvalError::EvalDepthExceeded),);
         }
 
         "form" => {
@@ -230,9 +214,7 @@ fn deep_conversion_probe() {
                 syntax = match index % 3 {
                     0 => LispExp::form(vec![syntax]),
                     1 => LispExp::vec(vec![syntax]),
-                    _ => LispExp::map(HashMap::from([
-                        ("child".into(), syntax),
-                    ])),
+                    _ => LispExp::map(HashMap::from([("child".into(), syntax)])),
                 };
             }
 

@@ -102,11 +102,7 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --all-targets
 
-      # Il codice non è ancora formattato con rustfmt: le differenze si
-      # vedono nel log e in un avviso, senza bloccare. Il riordino della
-      # formattazione andrà in un commit a parte.
-      - name: Rustfmt (informativo)
-        run: |
-          if ! cargo fmt --check; then
-            echo "::warning title=rustfmt::differenze di formattazione preesistenti, vedi il log di questo passo"
-          fi
+      # Il codice è formattato con rustfmt nello stile predefinito: una
+      # differenza fa fallire il job. Per sistemarla basta cargo fmt.
+      - name: Rustfmt
+        run: cargo fmt --check
