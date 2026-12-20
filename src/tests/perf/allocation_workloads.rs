@@ -123,3 +123,25 @@ pub(super) fn run(report: &mut Report) {
         measured,
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::allocations::measure;
+    use super::super::suite::Bench;
+    use crate::{LispExp, set_remaining};
+    use std::hint::black_box;
+
+    #[test]
+    fn setq_of_bound_variables_allocates_nothing() {
+        let bench = Bench::new();
+        bench.env.set_variable("perf-a".into(), LispExp::number(0.0));
+        bench.env.set_variable("perf-b".into(), LispExp::number(0.0));
+        let ast = bench.parse("(setq perf-a 1 perf-b perf-a)");
+        set_remaining(u32::MAX);
+        drop(bench.run(&ast));
+        set_remaining(u32::MAX);
+        let (value, counts) = measure(|| black_box(bench.run(black_box(&ast))));
+        assert_eq!(value, LispExp::number(1.0));
+        assert_eq!(counts.allocs + counts.reallocs, 0, "{counts:?}");
+    }
+}

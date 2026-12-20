@@ -1028,12 +1028,14 @@ problemi sono riportati distintamente.
 
 Esito
 stato: risolto
-commit applicato: "gate the test module and clear the build warnings"
-  (serie del passo 1; hash da annotare dopo l'applicazione)
+commit applicato: 8dee5f5, che riunisce i commit del passo 1 e di RI-1;
+  qui "gate the test module and clear the build warnings"
 verifiche eseguite (19/12/2026, Rust 1.99.0): cargo check senza avvisi;
   cargo test -- --list: 532 voci, come prima; cargo clippy --all-targets
-  termina con 0. Restano 83 avvisi preesistenti di clippy, contati per lint
-  nel messaggio del commit.
+  termina con 0. Restano 83 avvisi preesistenti di clippy: 40 nella
+  libreria (19 needless_return, 4 collapsible_if, 4 needless_borrow,
+  13 altri) e 43 nei test (34 unnecessary_mut_passed, 3 usi del deprecato
+  AtomicU32::fetch_update, 6 altri).
 parti rinviate: nessuna
 
 PROMPT BREVE (NON PIU DA ESEGUIRE)
@@ -1072,8 +1074,8 @@ restano separati dal commit documentale.
 
 Esito
 stato: parziale
-commit applicato: "doc: README, base index and docstrings follow main"
-  (serie del passo 1; hash da annotare dopo l'applicazione)
+commit applicato: 8dee5f5, che riunisce i commit del passo 1 e di RI-1;
+  qui "doc: README, base index and docstrings follow main"
 verifiche eseguite (19/12/2026, Rust 1.99.0): i nomi di (all-functions)
   coincidono con quelli del manuale base, 114; ogni nota di CURRENT BEHAVIOR
   provata con un programma; cargo test: 524 passati.
@@ -1151,11 +1153,12 @@ Lockfile e toolchain hanno una politica esplicita.
 
 Esito
 stato: risolto
-commit applicato: "ci: check, tests and the exact performance checks on
-  every push" (serie del passo 1; hash da annotare dopo l'applicazione)
+commit applicato: 8dee5f5, che riunisce i commit del passo 1 e di RI-1;
+  qui "ci: check, tests and the exact performance checks on every push"
 verifiche eseguite (19/12/2026, Rust 1.99.0): ogni passo del workflow
-  eseguito in locale, tutti con esito 0. Il workflow non e ancora girato su
-  GitHub Actions: il primo run lo conferma.
+  eseguito in locale, tutti con esito 0. Primo run su GitHub Actions, al
+  push di 8dee5f5 (20/12/2026, run 50560837819): "Check e test" e "Lint"
+  con esito success, ogni passo compreso.
 parti rinviate: pulizia della formattazione e degli avvisi di clippy, in
   commit separati; non hanno una scheda
 
@@ -1298,9 +1301,9 @@ con la nuova interfaccia.
 
 Esito
 stato: parziale
-commit applicato: "the depth guard counts native stack, not steps" e
-  "the host sets the stack budget of evaluation" (dopo la serie del passo
-  1; hash da annotare dopo l'applicazione). Al posto dei 32 passi di
+commit applicato: 8dee5f5, che riunisce i commit del passo 1 e di RI-1;
+  qui "the depth guard counts native stack, not steps" e "the host sets
+  the stack budget of evaluation". Al posto dei 32 passi di
   MAX_EVAL_DEPTH, un passo che partirebbe oltre il budget dalla posizione
   del passo piu esterno da EvalDepthExceeded. Il secondo commit aggiunge
   il metodo con default LispContext::eval_stack_budget, letto dal passo
@@ -1501,15 +1504,37 @@ miglioramento di una metrica.
 
 Esito
 stato: parziale
-commit applicato: "string primitives borrow their string arguments" (serie
-  del passo 1; hash da annotare dopo l'applicazione)
+commit applicato: 8dee5f5, che riunisce i commit del passo 1 e di RI-1;
+  qui "string primitives borrow their string arguments". Poi "setq
+  assigns a bound variable without allocating" (hash da annotare dopo
+  l'applicazione): setq prende il nome in prestito dalla forma e parte dal
+  nil in cache, invece di copiare il nome e internare "nil" a ogni
+  chiamata.
 verifiche eseguite (19/12/2026, Rust 1.99.0): A/B come in doc/performance.md,
   A benedetto e B no, quattro giri A, B, A, B. Tempi B/A: string-join 0.61,
   concat 0.94, string= 0.95; split-string e format restano nel rumore.
   Allocazioni di string-join da 70 a 5, di concat da 6 a 3. Nessuna
-  regressione misurata e nessuna riga del fuel cambiata; tabelle nel
-  messaggio del commit. cargo test: 524 passati.
-parti rinviate: substring e gli altri hotspot, uno per volta
+  regressione misurata e nessuna riga del fuel cambiata. Mediane in ns per
+  chiamata, A e B: concat 531 e 498, string= 344 e 328, string-join 5843
+  e 3545, split-string 13849 e 13249, format 567 e 507. cargo test: 524
+  passati.
+  Per setq (20/12/2026, Rust 1.99.0): callgrind sui cicli del valutatore
+  della suite, release con tabelle di riga. Istruzioni per iterazione del
+  ciclo inline da 5386 a 4481, circa 900 in meno in ogni ciclo con setq;
+  il countdown in coda, che non lo usa, resta a 6644. Allocazioni per
+  iterazione inline da 6 a 3. Otto giri alternati A, B, mediane in ns per
+  iterazione, A e B: inline 584 e 552 (0.94), funzione 893 e 864, let 944
+  e 913, macro 1450 e 1427, countdown 824 e 825. Nessuna riga del fuel o
+  delle allocazioni cambiata; ricorsione non in coda da 287 a 290 livelli.
+  Il nuovo test setq_of_bound_variables_allocates_nothing (perf-alloc)
+  conta 0 allocazioni, 4 col codice vecchio. Passi della CI in locale con
+  esito 0: test 529 + 3 + 2, con perf-alloc 532 + 3 + 2; clippy invariato.
+parti rinviate: substring e gli altri hotspot, uno per volta. Nel ciclo
+  inline, dopo setq: l'hash SipHash delle ricerche nell'ambiente fa il 17%
+  delle istruzioni, ma cambiarlo tocca i campi pubblici di Env; restano un
+  Vec per gli argomenti di ogni chiamata e uno in compare_chain. Il match
+  sui nomi delle forme speciali pesa meno del 2%: confrontare puntatori di
+  simboli internati non vale il cambio.
 
 PROMPT BREVE
 Ottimizza un solo hotspot nelle stringhe, iniziando dalle copie di

@@ -599,23 +599,24 @@ fn eval_special_form_or_call_step<T: LispContext>(
                 return Err(EvalError::SetqWrongNumberOfArgs(args.len()));
             }
             let mut is_symbol = true;
-            let mut list_var_name = String::from("unreachable");
-            let mut value = LispExp::symbol("nil".into());
+            // Borrowed from the form: assigning a bound variable allocates nothing.
+            let mut list_var_name: &str = "";
+            let mut value = LispExp::nil();
             for arg in args {
                 if is_symbol {
                     if let LispExp::Symbol(var_name) = arg {
                         if is_reserved_binding_name(var_name) {
                             return Err(EvalError::SetqSymbolRequired);
                         }
-                        list_var_name = var_name.to_string();
+                        list_var_name = var_name.as_str();
                         is_symbol = false;
                     } else {
                         return Err(EvalError::SetqSymbolRequired);
                     }
                 } else {
                     value = eval(arg, env.clone(), ctx)?;
-                    if !env.update_variable(&list_var_name, value.clone()) {
-                        env.set_root_variable(list_var_name.clone(), value.clone());
+                    if !env.update_variable(list_var_name, value.clone()) {
+                        env.set_root_variable(list_var_name.to_string(), value.clone());
                     }
                     is_symbol = true;
                 }

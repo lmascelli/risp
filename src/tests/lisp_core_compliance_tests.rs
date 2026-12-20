@@ -297,6 +297,33 @@ mod tests {
         assert_eq!(eval_err("(setq 1 2)"), EvalError::SetqSymbolRequired);
     }
 
+    #[test]
+    fn setq_assigns_pairs_in_order_up_to_a_bad_target() {
+        let env = bare_env();
+        // A value sees the assignments of the pairs before it.
+        assert_eq!(
+            eval_str("(setq a 1 b (+ a 1))", env.clone()).unwrap(),
+            LispExp::number(2.0)
+        );
+        assert_eq!(env.get_variable("b"), Some(LispExp::number(2.0)));
+
+        // A bad target stops the form: the pairs before it stay assigned and
+        // its value is not evaluated.
+        assert_eq!(
+            eval_str("(setq a 10 2 (setq b 20))", env.clone()).unwrap_err(),
+            EvalError::SetqSymbolRequired
+        );
+        assert_eq!(env.get_variable("a"), Some(LispExp::number(10.0)));
+        assert_eq!(env.get_variable("b"), Some(LispExp::number(2.0)));
+
+        // An odd number of arguments is rejected before any assignment.
+        assert_eq!(
+            eval_str("(setq a 30 b)", env.clone()).unwrap_err(),
+            EvalError::SetqWrongNumberOfArgs(3)
+        );
+        assert_eq!(env.get_variable("a"), Some(LispExp::number(10.0)));
+    }
+
     // defun / lambda / progn
 
     #[test]
