@@ -32,6 +32,8 @@ Aggiornamento (20/12/2026): sezioni elencate corrette; restano i rimandi
 a LET-1 nel lexer, la rilettura del resto e il PDF da rigenerare.
 Aggiornamento: tolti anche i rimandi a LET-1; restano la rilettura del
 resto e il PDF da rigenerare.
+Aggiornamento: tolti begin_unwind e gli altri nomi superati trovati col
+controllo meccanico; restano la rilettura della prosa e il PDF.
 
 RISP-25 - Progettare la raccolta dei cicli senza invalidare closure vive [COORDINARE]
 Progetta INT-6 senza codice: mappa cicli e radici di Env, Lambda, fiber, atom,
@@ -63,10 +65,12 @@ cause oggi confuse in UncorrectFunctionDefinition. Non cambiare ancora le API.
 Aggiornamento: fatta la distinzione EOF/incompleto (vedi Esito); il resto
 va alla facciata di gc-risp.
 
-RISP-31 - Tenere il rifacimento della facciata nel branch dedicato [ALTRO BRANCH]
+RISP-31 - Tenere il rifacimento della facciata nel branch dedicato [PARZIALE]
 Quando ti fornisco branch e commit della nuova interfaccia, confrontali con
 main e prepara solo una checklist di migrazione dei fix gia applicati. Non
 reimplementare la facciata nel main e non modificare branch o repository.
+Aggiornamento: lista fatta su 40429e4 e 70edf77 (vedi Esito); va ripresa
+quando un incremento di gc-risp tocca una sua area.
 
 RISP-32 - Ottimizzazioni soltanto dopo misure stabili [PARZIALE]
 Ottimizza un solo hotspot nelle stringhe, iniziando dalle copie di
@@ -77,6 +81,8 @@ Aggiornamento: le copie di expect_string sono tolte; il prossimo hotspot
 e substring, che costruisce un Vec<char> completo.
 Aggiornamento: substring non costruisce piu il Vec<char>; i costi rimasti
 nei cicli del valutatore toccano API (RI-3, RI-5).
+Aggiornamento: split-string e format fatti (vedi Esito); la ricerca dei
+simboli resta legata ai campi pubblici di Env.
 
 
 
@@ -186,7 +192,7 @@ RISP-27 [P1; PARZIALE] Definire quote e indipendenza fra VM
 RISP-28 [P2; PARZIALE] Definire risultato e ciclo di vita di spawn
 RISP-29 [P2; PARZIALE] Uniformare errori e diagnostica pubblica
 RISP-30 [P2; RISOLTO] Definire aggiornamenti atomici degli atom
-RISP-31 [P2; ALTRO BRANCH] Tenere il rifacimento della facciata nel branch dedicato
+RISP-31 [P2; PARZIALE] Tenere il rifacimento della facciata nel branch dedicato
 RISP-32 [P3; PARZIALE] Ottimizzazioni soltanto dopo misure stabili
 RISP-33 [P2; RISOLTO] Contenere la crescita dell’interner dei simboli
 
@@ -1218,8 +1224,20 @@ aggiornamento (20/12/2026): commit df9b997, che riunisce risp-piccole;
   dell'input e quella di UnclosedList riverificate su lex_next_token: un
   simbolo alla fine torna in Default e la fine non produce altri token;
   (a e (a ;c danno UnclosedList. Tolti i due rimandi.
-parti rinviate: il resto del manuale non e stato riletto riga per riga;
-  doc/architettura-interprete.pdf va rigenerato da chi lo pubblica.
+aggiornamento (20/12/2026): commit "doc: the manual describes
+  with_unwind, not begin_unwind" (hash da annotare dopo l'applicazione).
+  Controllo meccanico di tutto il manuale: ogni identificatore fra apici
+  inversi cercato nel sorgente e nell'indice base, ogni nome Lisp fra le
+  primitive e le forme speciali. Restavano superati begin_unwind e
+  grant(100 000) per le pulizie di unwind-protect (estratto, paragrafo,
+  figura, trait, tabella e figura degli hook), measure "solo test" e
+  try_unwrap nella figura del drop. Corretti su eval.rs e fuel.rs, con
+  le righe with_unwind e set_budget fra le operazioni del carburante e
+  eval_stack_budget fra gli hook. Il manuale compila senza errori ne
+  avvisi (typst 0.15.2); pagine 13, 41, 47 e 52 guardate.
+parti rinviate: la prosa non e stata riletta riga per riga, solo i nomi
+  controllati; doc/architettura-interprete.pdf va rigenerato da chi lo
+  pubblica.
 
 PROMPT BREVE
 Aggiorna README e le docstring atom/identita sulle API attuali di main, senza
@@ -1233,6 +1251,8 @@ Aggiornamento (20/12/2026): sezioni elencate corrette; restano i rimandi
 a LET-1 nel lexer, la rilettura del resto e il PDF da rigenerare.
 Aggiornamento: tolti anche i rimandi a LET-1; restano la rilettura del
 resto e il PDF da rigenerare.
+Aggiornamento: tolti begin_unwind e gli altri nomi superati trovati col
+controllo meccanico; restano la rilettura della prosa e il PDF.
 
 
 RISP-23 - Aggiungere CI ripetibile senza benchmark fragili
@@ -1372,6 +1392,22 @@ Un modello scritto spiega vita delle closure sfuggite al chiamante, oggetti
 condivisi, arresto della VM e sincronizzazione della raccolta. La soluzione di
 una sessione lunga e distinta dal solo teardown.
 
+Esito
+stato: aperto
+commit applicato: nessuno, sul main.
+proposta (20/12/2026): il main non ha un oggetto VM da chiudere:
+  bootstrap_vm e setup_base_env danno un Arc<Env> che l'host copia come
+  vuole, e il ciclo Env-chiusura tiene vivo l'ambiente, quindi il suo
+  Drop non arriva mai. Una pulizia alla chiusura (opzione c) chiede
+  un'API nuova, cioe la facciata; svuotare gli ambienti a richiesta
+  invaliderebbe le closure ancora tenute dall'host. La raccolta va in
+  gc-risp, che ha gia arena, generation e RuntimeId; i criteri sono
+  nella sezione 9 di doc/gc-risp-lista-di-controllo.txt: marcatura
+  iterativa, ciclo Env-chiusura raccolto e contato, closure vive non
+  invalidate, ObjectRef di uno slot riusato rifiutato.
+verifiche eseguite: nessuna, e una proposta.
+parti rinviate: la raccolta, in gc-risp (RISP-31).
+
 PROMPT BREVE
 Progetta INT-6 senza codice: mappa cicli e radici di Env, Lambda, fiber, atom,
 Native e valori trattenuti dall'host. Confronta due strategie di raccolta,
@@ -1502,8 +1538,8 @@ parti rinviate: MAX_READ_DEPTH; fuel per istanza e VM annidate; quote di
   decide se tenere eval_stack_budget nel LispContext. MAX_EVAL_DEPTH non
   esiste piu: lo citano ancora la nota di RISP-22 sul trampolino e la
   riga INT-2 dell'Appendice A.
-aggiornamento (20/12/2026): MAX_READ_DEPTH fatto, commit (hash da
-  annotare dopo l'applicazione), qui "the host sets the read depth
+aggiornamento (20/12/2026): MAX_READ_DEPTH fatto, commit 40429e4,
+  che riunisce risp-gruppo-c; qui "the host sets the read depth
   limit". LispContext::read_depth_limit, default 256, vale per read,
   eval-string ed eval-string-safe, che costruiscono il lettore con il
   nuovo Parser::with_max_depth; prin1-to-string e readablep rifiutano i
@@ -1557,8 +1593,8 @@ e interprete sono definite; identita del valore e fine del task sono coerenti.
 
 Esito
 stato: parziale
-commit applicato: "spawn returns the canonical nil" (hash da annotare
-  dopo l'applicazione).
+commit applicato: 40429e4, che riunisce risp-gruppo-c; qui "spawn
+  returns the canonical nil".
 contratto scelto (20/12/2026): sul main spawn e fire-and-forget e
   restituisce il nil canonico: (eq h nil), (equal h nil) e (null h)
   valgono t; prima equal dava nil perche il valore era una Form vuota.
@@ -1611,8 +1647,8 @@ ParserError non viene reimplementato.
 
 Esito
 stato: parziale
-commit applicato: "the reader tells the end of the text from an
-  incomplete expression" (hash da annotare dopo l'applicazione).
+commit applicato: 40429e4, che riunisce risp-gruppo-c; qui "the
+  reader tells the end of the text from an incomplete expression".
 fatto (20/12/2026): un prefisso senza espressione alla fine del testo
   (', #', backquote, virgola, ,@, anche dentro una lista) da la nuova
   variante DanglingPrefix; VoidExp resta solo la fine pulita, al piu dopo
@@ -1705,13 +1741,12 @@ e preserva drop fuori lock. Prima il contratto, poi una sola primitiva.
 
 RISP-31 - Tenere il rifacimento della facciata nel branch dedicato
 ------------------------------------------------------------------------------
-Stato: ALTRO BRANCH | Priorita: P2 | Impatto: alto
+Stato: PARZIALE | Priorita: P2 | Impatto: alto
 Riferimenti precedenti: todo: interfaccia unificata Risp
 Dipendenze: nessuna
 
 Dove
-Branch dell'interfaccia indicato dall'utente; non ispezionato in questa
-analisi
+Branch dell'interfaccia: gc-risp, letto a 70edf77 il 20/12/2026
 
 Problema ed evidenza
 La facciata unificata, inizializzazione, eval_source/eval_form, call e
@@ -1730,10 +1765,29 @@ API realmente presenti. La checklist di migrazione non viene confusa con
 difetti ancora da correggere nel main. Il riordino esteso di evaluator, lexer
 e distruttori resta successivo e separato dai fix funzionali.
 
+Esito
+stato: parziale
+commit applicato: "doc: migration checklist for gc-risp" (hash da
+  annotare dopo l'applicazione), che aggiunge
+  doc/gc-risp-lista-di-controllo.txt.
+fatto (20/12/2026): lista letta su main 40429e4 e gc-risp 70edf77, senza
+  modificare gc-risp. Per area (errori, valori e numeri, simboli,
+  lettore, stampa, valutazione, carburante, radici e Native, memoria e
+  cicli, thread, atomi, fiber, stringhe, bootstrap, strumenti) dice il
+  contratto del main, i test che lo provano e le scelte che il modello
+  ad arena lascia aperte, marcate (DECIDERE) e separate dai difetti del
+  main. I 585 test sono divisi fra riusabili, da adattare e da ripensare.
+verifiche eseguite (20/12/2026): le affermazioni della lista cercate nel
+  sorgente e nei test del main; conteggi dei test con grep sui #[test].
+parti rinviate: riprendere la lista quando gc-risp avra ambienti,
+  valutatore e raccolta; le scelte (DECIDERE) restano all'utente.
+
 PROMPT BREVE
 Quando ti fornisco branch e commit della nuova interfaccia, confrontali con
 main e prepara solo una checklist di migrazione dei fix gia applicati. Non
 reimplementare la facciata nel main e non modificare branch o repository.
+Aggiornamento: lista fatta su 40429e4 e 70edf77 (vedi Esito); va ripresa
+quando un incremento di gc-risp tocca una sua area.
 
 
 RISP-32 - Ottimizzazioni soltanto dopo misure stabili
@@ -1822,6 +1876,33 @@ verifiche eseguite (19/12/2026, Rust 1.99.0): A/B come in doc/performance.md,
   locale con esito 0: test 554 + 3 + 2, con perf-alloc 561 + 3 + 2, fuel
   16 PASS e conti invariati, sei righe nuove di allocazioni; clippy 37 e
   80; rustfmt 111.
+aggiornamento (20/12/2026): commit "split-string builds its list
+  without a Vec of the pieces" e "format writes strings and symbols
+  straight into its result" (hash da annotare dopo l'applicazione).
+  split-string costruisce la lista dall'ultimo pezzo: spazi e caratteri
+  letti all'indietro, un separatore che non puo sovrapporsi a se stesso
+  cercato dalla fine; "aa", "::" e i separatori oltre 64 byte tengono la
+  ricerca in avanti. format copia stringhe e simboli senza passare da
+  lisp_display, il testo fra le direttive a tratti, e parte con spazio
+  per il formato e per le stringhe che le direttive possono prendere.
+verifiche eseguite (20/12/2026, Rust 1.99.0): A/B come in
+  doc/performance.md, 16 giri per cambio, otto con A per primo e otto con
+  B per primo; il B/A di ogni giro e diviso per la mediana di cinque
+  righe di stringhe che il cambio non tocca. split-string: mediane 12227
+  e 8356 ns per chiamata, B/A corretto 0.76 (giri da 0.60 a 0.85,
+  controlli 1.00). format: 653 e 435 ns, B/A corretto 0.81 (da 0.60 a
+  1.05). Allocazioni nel rapporto: split-string da 386 e 5 riallocazioni
+  (23954 byte) a 385 e nessuna (15890); format da 5 e 2 (312 byte) a 3 e
+  nessuna (205). Nessuna riga del fuel cambiata. Nei giri di format,
+  member e assoc con elemento mancante, righe di circa 4 ns che il
+  cambio non tocca, salgono di circa 1 ns: forse la disposizione del
+  codice, non verificato. Test nuovi: due di equivalenza con
+  l'algoritmo vecchio (separatori sovrapponibili, multibyte, spazi
+  Unicode; %%, direttive ignote, % finale) e due perf-alloc, che col
+  codice vecchio falliscono: split-string 384 allocazioni e nessuna
+  riallocazione (vecchio 385 e 5), format 2 e nessuna (vecchio 4 e 1).
+  CI in locale con esito 0: test 586 + 3 + 2, con perf-alloc 595 + 3 +
+  2, fuel 16 PASS; clippy 36 e 76; rustfmt 0.
 parti rinviate: gli altri hotspot, uno per volta. Nel ciclo
   inline, dopo setq: l'hash SipHash delle ricerche nell'ambiente fa il 17%
   delle istruzioni, ma cambiarlo tocca i campi pubblici di Env; resta il Vec
@@ -1838,6 +1919,8 @@ Aggiornamento: le copie di expect_string sono tolte; il prossimo hotspot
 e substring, che costruisce un Vec<char> completo.
 Aggiornamento: substring non costruisce piu il Vec<char>; i costi rimasti
 nei cicli del valutatore toccano API (RI-3, RI-5).
+Aggiornamento: split-string e format fatti (vedi Esito); la ricerca dei
+simboli resta legata ai campi pubblici di Env.
 
 
 RISP-33 - Contenere la crescita dell’interner dei simboli
@@ -1869,8 +1952,8 @@ hanno responsabilita esplicite.
 
 Esito
 stato: risolto
-commit applicato: "the obarray drops names nobody uses" (hash da
-  annotare dopo l'applicazione).
+commit applicato: 40429e4, che riunisce risp-gruppo-c; qui "the
+  obarray drops names nobody uses".
 contratto scelto (20/12/2026): i simboli appartengono al processo, non
   alla VM: la tabella resta globale, eq fra thread e fra VM non cambia,
   nil e t restano nelle loro OnceLock. Quando la tabella raggiunge

@@ -616,7 +616,7 @@ o un contenitore piatto non allocano nulla.
   #carrow((8.0cm, 0.6cm), (9.0cm, 0.6cm))
   #node(13.6cm, 1.5cm, 2.8cm, 0.6cm, [`b` (un'altra variabile)], fill: paper)
   #carrow((12.2cm, 1.5cm), (10.6cm, 0.9cm))
-  #note(0.2cm, 1.5cm)[`drop` della cella 1: stacca la 2 (unico proprietario)\ e la libera, stacca la 3 e la libera; la 4 è tenuta viva\ da `b`: `try_unwrap` fallisce e il ciclo si ferma]
+  #note(0.2cm, 1.5cm)[`drop` della cella 1: stacca la 2 (unico proprietario)\ e la libera, stacca la 3 e la libera; la 4 è tenuta viva\ da `b`: `Arc::into_inner` dà `None` e il ciclo si ferma]
 ]
 
 Il ciclo scende nei `car` come nei `cdr`, e dentro vettori e mappe: una
@@ -1979,7 +1979,7 @@ riconosce per variante.
 
   #note(6.3cm, 0.25cm)[ferma soltanto `Throw` con il proprio tag;\ ogni altro errore prosegue verso l'alto]
   #note(6.3cm, 1.5cm)[ferma gli errori la cui condizione corrisponde a un gestore;\ lascia passare `Throw` intatto]
-  #note(6.3cm, 2.75cm)[esegue #emph[tutte] le forme di pulizia (con il carburante concesso\ da `begin_unwind`), poi lascia proseguire l'errore del corpo]
+  #note(6.3cm, 2.75cm)[esegue #emph[tutte] le forme di pulizia (dentro `with_unwind`, con una riserva\ se il carburante finisce), poi lascia proseguire l'errore del corpo]
   #note(6.3cm, 4.0cm)[restituisce `Err(...)`, che risale con `?` frame dopo frame]
 ]
 
@@ -2095,13 +2095,20 @@ prossimo scope esterno (@carburante).
 ```rust
 let body_result = eval(&args[0], env.clone(), ctx);
 let depth_after_body = ctx.call_frame_depth();
-ctx.begin_unwind();                         // carburante per le pulizie
-let mut cleanup_error = None;
-for cleanup in &args[1..] {
-    if let Err(err) = eval(cleanup, env.clone(), ctx) {
-        if cleanup_error.is_none() { cleanup_error = Some(err); }   // tiene il primo
+let run_cleanups = || {
+    let mut cleanup_error = None;
+    for cleanup in &args[1..] {
+        if let Err(err) = eval(cleanup, env.clone(), ctx) {
+            if cleanup_error.is_none() { cleanup_error = Some(err); }   // tiene il primo
+        }
     }
-}
+    cleanup_error
+};
+let cleanup_error = if args.len() > 1 {
+    ctx.with_unwind(run_cleanups)               // riserva per le pulizie
+} else {
+    run_cleanups()
+};
 ctx.truncate_call_frames(depth_after_body);
 match (body_result, cleanup_error) {
     (Err(body), Some(cleanup)) => { ctx.log_diagnostic(/* anche la pulizia */); Err(body) }
@@ -2124,10 +2131,15 @@ corpo è uscito con un `throw` o con `OutOfFuel`. La tabella riassume l'esito:
   [errore o `throw`], [una fallita], [l'errore del corpo; quello della pulizia va nella diagnostica],
 )
 
-Prima delle pulizie il valutatore chiama `ctx.begin_unwind()`. Nell'editor
-questo alza il carburante rimasto ad almeno 100 000 passi, così un corpo uscito
-per `OutOfFuel` può ancora eseguire le sue pulizie; la chiamata avviene dopo
-ogni corpo, anche riuscito #rapporto("INT-1").
+Le pulizie girano dentro `ctx.with_unwind`, chiamato solo se ce ne sono e
+dopo ogni corpo, anche riuscito. L'editor lo implementa con
+`FuelMeter::with_unwind(100_000, ...)`: le pulizie spendono prima il carburante
+ordinario rimasto; quando finisce passano a una riserva di al più 100 000
+unità, così un corpo uscito per `OutOfFuel` può ancora eseguire le sue pulizie.
+La riserva è una sola per le pulizie annidate, che non la ricaricano, e si
+rinnova soltanto al prossimo scope esterno o `arm_thread()`; alla fine il
+residuo ordinario torna quello di prima, così la riserva non passa alla
+valutazione normale #rapporto("INT-1").
 
 == `signal`, `eval-string-safe` e gli errori dell'host
 
@@ -2420,10 +2432,12 @@ creato, né vederselo ricaricare sotto i piedi.
   header: ([Operazione], [Effetto]),
   [`consume(n)`], [Toglie `n` dal residuo; se non basta restituisce `Exhausted`, che l'host converte in `EvalError::OutOfFuel`. Il residuo non scende mai sotto zero.],
   [`begin()` → `FuelScope`], [Apre uno scope: se `DEPTH` passa da 0 a 1 ricarica il residuo dal budget, altrimenti aumenta solo `DEPTH`. La guardia restituita chiude lo scope quando viene distrutta, anche in caso di `?` o di ritorno anticipato.],
-  [`grant(n)`], [Alza il residuo ad #emph[almeno] `n`, senza abbassarlo mai. Serve alle pulizie di `unwind-protect`.],
+  [`grant(n)`], [Alza il residuo ad #emph[almeno] `n`, senza abbassarlo mai, senza aprire uno scope né cambiare il budget.],
+  [`with_unwind(r, f)`], [Esegue le pulizie `f` di `unwind-protect`: prima con il residuo ordinario, poi, se finisce, con una riserva di al più `r` unità, condivisa dalle pulizie annidate fino al prossimo scope esterno. All'uscita il residuo ordinario torna quello di prima: la riserva non ne entra a far parte.],
+  [`set_budget(n)`], [Cambia il budget dei prossimi scope e sostituisce il residuo del thread, alzandolo o abbassandolo.],
   [`arm_thread()`], [Carica il budget nel residuo di un thread appena creato, che non ha uno scope in cui annidarsi.],
   [`set_remaining(n)`], [Fissa il residuo esattamente a `n`, alzandolo o abbassandolo: serve ai turni brevi dei worker dell'editor, ciascuno con la propria piccola quota.],
-  [`measure(meter, f)` (solo test)], [Esegue `f` con un residuo praticamente illimitato e riporta quante unità ha speso: un numero esatto e riproducibile su ogni macchina, adatto a fissare regressioni nei test.],
+  [`measure(meter, f)`], [Esegue `f` con un residuo di `u32::MAX` unità, grande ma finito, e riporta quante ne ha spese, riserva delle pulizie compresa; poi ripristina i contatori, anche se `f` va in panic, e il budget non cambia. È un numero esatto e riproducibile su ogni macchina, adatto a fissare regressioni nei test.],
 )
 
 Un thread che non apre mai uno scope parte comunque da `DEFAULT_FUEL`
@@ -2568,18 +2582,22 @@ d'ordine.
 pub trait LispContext: Clone + PartialEq + Debug + Send + Sync + 'static {
     fn consume_fuel(&self, amount: u32) -> Result<(), EvalError<Self>> { Ok(()) }
     fn log_diagnostic(&self, msg: &str) {}
-    fn begin_unwind(&self) {}
+    fn with_unwind<R>(&self, cleanup: impl FnOnce() -> R) -> R { cleanup() }
     fn begin_thread_evaluation(&self) {}
+    fn eval_stack_budget(&self) -> usize { /* 512 KiB; 1,5 MiB in debug */ }
     fn read_depth_limit(&self) -> usize { 256 }
     fn push_call_frame(&self, frame: &str) {}
     fn pop_call_frame(&self) {}
     fn call_frame_depth(&self) -> usize { 0 }
     fn truncate_call_frames(&self, depth: usize) {}
+    fn source_map(&self) -> Option<Arc<SourceMap>> { None }
+    fn note_error_origin(&self, at: &Location) {}
+    fn note_call_site(&self, at: &Location) {}   // riservato: oggi non chiamato
 }
 ```
 
-Ogni metodo ha un'implementazione vuota, così un host che non misura, non
-registra e non tiene backtrace non paga nulla: i test dell'interprete usano
+Ogni metodo ha un'implementazione predefinita, vuota o col valore indicato,
+così un host che non misura, non registra e non tiene backtrace non paga nulla: i test dell'interprete usano
 `T = ()`. Il contesto è passato per riferimento a ogni `eval` e a ogni
 primitiva, ed è clonato soltanto da `spawn`; i vincoli `Send + Sync + 'static`
 esistono proprio per `spawn`.
@@ -2589,9 +2607,10 @@ esistono proprio per `spawn`.
   header: ([Metodo], [Quando lo chiama l'interprete], [Che cosa fa l'editor]),
   [`consume_fuel(n)`], [a ogni passo (`n = 1`) e dalle primitive che scorrono liste], [scala il `FuelMeter` del compartimento `Runtime`; `OutOfFuel` se non basta],
   [`log_diagnostic`], [errori nei thread di `spawn`, pulizie fallite, avvisi delle primitive], [scrive nel registro dell'editor (e nel file, se è attivo)],
-  [`begin_unwind`], [prima delle pulizie di `unwind-protect`], [`grant(100 000)`],
+  [`with_unwind(pulizie)`], [attorno alle pulizie di `unwind-protect`, se ce ne sono], [`FuelMeter::with_unwind(100 000, pulizie)`],
+  [`eval_stack_budget`], [al passo più esterno di ogni thread; `spawn` dà al thread nuovo uno stack di budget + 2 MiB], [il valore predefinito],
   [`begin_thread_evaluation`], [all'inizio di uno `spawn`], [`arm_thread()`],
-  [`read_depth_limit`], [`read`, `eval-string` ed `eval-string-safe` costruiscono il lettore con `Parser::with_max_depth(limite)`; `prin1-to-string` e `readablep` rifiutano i valori più profondi, così ciò che scrivono si rilegge], [il valore predefinito, 256; il caricatore dei file costruisce il proprio `Parser` e ha lo stesso limite],
+  [`read_depth_limit`], [`read`, `eval-string` ed `eval-string-safe` costruiscono il lettore con il limite, tramite `Parser::with_max_depth`; `prin1-to-string` e `readablep` rifiutano i valori più profondi, così ciò che scrivono si rilegge], [il valore predefinito, 256; il caricatore dei file costruisce il proprio `Parser` e ha lo stesso limite],
   [`push_call_frame`, `pop_call_frame`], [all'ingresso e all'uscita di una chiamata (@backtrace)], [una `Vec<String>` nel compartimento `Runtime`],
   [`call_frame_depth`, `truncate_call_frames`], [`catch`, `condition-case`, `unwind-protect`, `eval-string-safe`], [legge e accorcia la stessa `Vec`],
 )
@@ -2601,7 +2620,7 @@ esistono proprio per `spawn`.
   #node(14.4cm, 2.1cm, 3.4cm, 4.0cm, [*host*\ `T: LispContext`\ (`EditorState`\ nell'editor)], fill: accent.lighten(85%))
   #carrow((3.5cm, 0.55cm), (12.7cm, 0.55cm), label: [`consume_fuel(1)` a ogni passo], dy: -7pt)
   #carrow((3.5cm, 1.25cm), (12.7cm, 1.25cm), label: [`push_call_frame` / `pop_call_frame` a ogni chiamata], dy: -7pt)
-  #carrow((3.5cm, 1.95cm), (12.7cm, 1.95cm), label: [`begin_unwind` prima delle pulizie di `unwind-protect`], dy: -7pt)
+  #carrow((3.5cm, 1.95cm), (12.7cm, 1.95cm), label: [`with_unwind` attorno alle pulizie di `unwind-protect`], dy: -7pt)
   #carrow((3.5cm, 2.65cm), (12.7cm, 2.65cm), label: [`begin_thread_evaluation` all'inizio di uno `spawn`], dy: -7pt)
   #carrow((3.5cm, 3.35cm), (12.7cm, 3.35cm), label: [`log_diagnostic` per errori di thread e avvisi], dy: -7pt)
   #carrow((12.7cm, 3.95cm), (3.5cm, 3.95cm), label: [primitive dell'host, registrate nella radice: `fn(&[LispExp], Arc<Env>, &T)`], dy: -7pt, colour: accent)

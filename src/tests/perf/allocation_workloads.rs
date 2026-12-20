@@ -207,6 +207,50 @@ mod tests {
     }
 
     #[test]
+    fn format_allocates_only_its_result() {
+        let bench = Bench::new();
+        let Some(LispExp::Primitive { pointer, .. }) = bench.env.get_function("format") else {
+            panic!("format is not a primitive");
+        };
+        let args = [
+            LispExp::string("%s, %S and 100%%".into()),
+            LispExp::string("é".repeat(16)),
+            LispExp::symbol("a-symbol-name".into()),
+        ];
+        assert!(pointer(&args, bench.env.clone(), &bench.ctx).is_ok());
+        let (value, counts) =
+            measure(|| black_box(pointer(black_box(&args), bench.env.clone(), &bench.ctx)));
+        assert!(value.is_ok());
+        // The String of the result, made large enough at once, and its Arc.
+        assert_eq!((counts.allocs, counts.reallocs), (2, 0), "{counts:?}");
+    }
+
+    #[test]
+    fn split_string_allocates_only_its_pieces() {
+        let bench = Bench::new();
+        let Some(LispExp::Primitive { pointer, .. }) = bench.env.get_function("split-string")
+        else {
+            panic!("split-string is not a primitive");
+        };
+        let fields = vec!["field"; 128].join(",");
+        let cases = [
+            vec![LispExp::string(fields.clone()), LispExp::string(",".into())],
+            vec![LispExp::string(fields.replace(',', " "))],
+            vec![LispExp::string("x".repeat(128)), LispExp::string("".into())],
+        ];
+        for args in cases {
+            // The first call of a thread also sets up its thread-local state.
+            assert!(pointer(&args, bench.env.clone(), &bench.ctx).is_ok());
+            let (value, counts) =
+                measure(|| black_box(pointer(black_box(&args), bench.env.clone(), &bench.ctx)));
+            assert!(value.is_ok());
+            // Each of the 128 pieces: its String, the Arc that holds it and
+            // its cons cell. No Vec of the pieces, so no reallocation.
+            assert_eq!((counts.allocs, counts.reallocs), (3 * 128, 0), "{counts:?}");
+        }
+    }
+
+    #[test]
     fn substring_allocates_only_its_result() {
         let bench = Bench::new();
         let Some(LispExp::Primitive { pointer, .. }) = bench.env.get_function("substring") else {

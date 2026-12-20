@@ -391,23 +391,44 @@ fn primitive_split_string<T: LispContext>(
         });
     }
     let s = expect_string(&args[0])?;
-    let parts: Vec<LispExp<T>> = if args.len() == 2 {
+    // The list is built from its last piece, so the pieces need no Vec.
+    if args.len() == 2 {
         let sep = expect_string(&args[1])?;
         charge(ctx, s.len() + sep.len())?;
         if sep.is_empty() {
-            s.chars().map(|c| LispExp::string(c.to_string())).collect()
+            let chars = s.char_indices().rev();
+            Ok(list_from_last(
+                chars.map(|(at, c)| &s[at..at + c.len_utf8()]),
+            ))
+        } else if occurrences_are_disjoint(sep) {
+            Ok(list_from_last(s.rsplit(sep)))
         } else {
-            s.split(sep)
-                .map(|p| LispExp::string(p.to_string()))
-                .collect()
+            let pieces: Vec<&str> = s.split(sep).collect();
+            Ok(list_from_last(pieces.into_iter().rev()))
         }
     } else {
         charge(ctx, s.len())?;
-        s.split_whitespace()
-            .map(|p| LispExp::string(p.to_string()))
-            .collect()
-    };
-    Ok(LispExp::proper_list(parts))
+        Ok(list_from_last(s.split_whitespace().rev()))
+    }
+}
+
+/// A list of copies of `pieces`, which come last piece first.
+fn list_from_last<'a, T: LispContext>(pieces: impl Iterator<Item = &'a str>) -> LispExp<T> {
+    pieces.fold(LispExp::nil(), |rest, piece| {
+        LispExp::cons(LispExp::string(piece.to_string()), rest)
+    })
+}
+
+/// Whether two occurrences of `sep` can never overlap, so that `rsplit`
+/// finds the occurrences `split` finds and gives its pieces in reverse.
+/// "aa" can overlap in "aaa": `split` cuts at 0, `rsplit` at 1. Two
+/// occurrences overlap only if a proper prefix of `sep` is also its suffix.
+/// A separator longer than 64 bytes is not checked: it takes the forward
+/// path, with a Vec of the pieces.
+fn occurrences_are_disjoint(sep: &str) -> bool {
+    let bytes = sep.as_bytes();
+    let len = bytes.len();
+    len <= 64 && (1..len).all(|k| bytes[..k] != bytes[len - k..])
 }
 
 const STRING_TRIM_DOC: &str = "(string-trim STRING): Return STRING without the whitespace \
@@ -484,9 +505,16 @@ fn primitive_format<T: LispContext>(
 ) -> Result<LispExp<T>, EvalError<T>> {
     some_arguments(args)?;
     let fmt = expect_string(&args[0])?;
-    let mut result = String::new();
+    // Room for the text and for the strings and symbols that directives
+    // can take, at most one per %; other values grow the result.
+    let taken = args[1..].iter().take(fmt.matches('%').count());
+    let guess = taken.fold(fmt.len(), |len, arg| match arg {
+        LispExp::String(text) | LispExp::Symbol(text) => len.saturating_add(text.len()),
+        _ => len,
+    });
+    let mut result = String::with_capacity(guess);
     let mut arg_idx = 1;
-    let mut chars = fmt.chars();
+    let mut rest = fmt;
 
     let next_arg = |idx: &mut usize| -> Result<&LispExp<T>, EvalError<T>> {
         let val = args.get(*idx).ok_or(EvalError::WrongNumberOfArguments {
@@ -497,45 +525,49 @@ fn primitive_format<T: LispContext>(
         Ok(val)
     };
 
-    while let Some(c) = chars.next() {
-        if c == '%' {
-            match chars.next() {
-                Some('%') => result.push('%'),
-                Some('s') | Some('S') => {
-                    result.push_str(&lisp_display(next_arg(&mut arg_idx)?));
-                }
-                Some('d') => {
-                    let value = next_arg(&mut arg_idx)?;
-                    let number = expect_number(value)?;
+    // The text between directives is copied a run at a time.
+    while let Some(at) = rest.find('%') {
+        result.push_str(&rest[..at]);
+        let mut chars = rest[at + 1..].chars();
+        let directive = chars.next();
+        rest = chars.as_str();
+        match directive {
+            Some('%') => result.push('%'),
+            Some('s') | Some('S') => match next_arg(&mut arg_idx)? {
+                // What lisp_display would copy, without the copy.
+                LispExp::String(text) | LispExp::Symbol(text) => result.push_str(text),
+                other => result.push_str(&lisp_display(other)),
+            },
+            Some('d') => {
+                let value = next_arg(&mut arg_idx)?;
+                let number = expect_number(value)?;
 
-                    if !number.is_finite() {
-                        return Err(EvalError::WrongArgumentType {
-                            expected: "finite number for %d".into(),
-                            got: value.clone(),
-                        });
-                    }
+                if !number.is_finite() {
+                    return Err(EvalError::WrongArgumentType {
+                        expected: "finite number for %d".into(),
+                        got: value.clone(),
+                    });
+                }
 
-                    let integer = number.trunc();
+                let integer = number.trunc();
 
-                    if integer == 0.0 {
-                        result.push('0');
-                    } else {
-                        result.push_str(&format!("{integer:.0}"));
-                    }
+                if integer == 0.0 {
+                    result.push('0');
+                } else {
+                    result.push_str(&format!("{integer:.0}"));
                 }
-                Some('f') => {
-                    result.push_str(&format!("{}", expect_number(next_arg(&mut arg_idx)?)?));
-                }
-                Some(other) => {
-                    result.push('%');
-                    result.push(other);
-                }
-                None => result.push('%'),
             }
-        } else {
-            result.push(c);
+            Some('f') => {
+                result.push_str(&format!("{}", expect_number(next_arg(&mut arg_idx)?)?));
+            }
+            Some(other) => {
+                result.push('%');
+                result.push(other);
+            }
+            None => result.push('%'),
         }
     }
+    result.push_str(rest);
     // The size is known only once the directives are filled in.
     charge(ctx, result.len())?;
     Ok(LispExp::string(result))

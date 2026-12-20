@@ -621,6 +621,67 @@ mod tests {
     }
 
     #[test]
+    fn format_copies_text_and_values_as_a_character_walk_does() {
+        // format copies the text between directives a run at a time and
+        // strings and symbols without lisp_display. The reference is the
+        // walk it replaced, one character at a time through lisp_display.
+        fn walk(fmt: &str, args: &[LispExp<()>]) -> String {
+            let (mut out, mut next, mut chars) = (String::new(), args.iter(), fmt.chars());
+            while let Some(c) = chars.next() {
+                if c != '%' {
+                    out.push(c);
+                    continue;
+                }
+                match chars.next() {
+                    Some('%') => out.push('%'),
+                    Some('s' | 'S') => out.push_str(&crate::lisp_display(next.next().unwrap())),
+                    Some(other) => out.extend(['%', other]),
+                    None => out.push('%'),
+                }
+            }
+            out
+        }
+        let env = env_with_primitives();
+        let Some(LispExp::Primitive { pointer, .. }) = env.get_function("format") else {
+            panic!("format is not a primitive");
+        };
+        let values = [
+            LispExp::string("città".into()),
+            LispExp::symbol("sym".into()),
+            LispExp::string(String::new()),
+            LispExp::number(2.5),
+            LispExp::nil(),
+            eval_ok("'(1 \"a\" b)"),
+        ];
+        let formats = [
+            "",
+            "plain",
+            "%s",
+            "é%sü%S€",
+            "%s%s",
+            "100%% %s",
+            "%x%s%é",
+            "%s trailing %",
+            "%%%s%%",
+        ];
+        for fmt in formats {
+            for value in &values {
+                let mut args = vec![LispExp::string(fmt.into())];
+                args.extend(std::iter::repeat_n(
+                    value.clone(),
+                    fmt.matches("%s").count() + fmt.matches("%S").count(),
+                ));
+                let got = pointer(&args, env.clone(), &()).unwrap();
+                assert_eq!(
+                    got,
+                    LispExp::string(walk(fmt, &args[1..])),
+                    "{fmt:?} {value:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn format_running_out_of_arguments_is_an_error() {
         assert!(matches!(
             eval_err("(format \"%s\")"),
@@ -649,6 +710,72 @@ mod tests {
                 LispExp::string("b".into())
             ])
         );
+    }
+
+    #[test]
+    fn split_string_gives_the_pieces_of_a_forward_split() {
+        // The list is built from the last piece; separators that can
+        // overlap themselves ("aa", "aba", "::") must still cut where a
+        // search from the start cuts.
+        let env = env_with_primitives();
+        let Some(LispExp::Primitive { pointer, .. }) = env.get_function("split-string") else {
+            panic!("split-string is not a primitive");
+        };
+        let long_overlapping = "ab".repeat(40);
+        let long_disjoint = format!("{}c", "ab".repeat(40));
+        let texts = [
+            String::new(),
+            "a".into(),
+            "aaaaa".into(),
+            "abababa".into(),
+            ",a,,b,".into(),
+            ", a, b,  c".into(),
+            "x::y:::z::".into(),
+            "e\u{301}t\u{e9}\u{e9}\u{1f600}\u{e9}".into(),
+            " \t a\r\nb \u{3000}c\u{a0}".into(),
+            format!("1{long_overlapping}b2{long_disjoint}3"),
+        ];
+        let separators = [
+            ",",
+            ", ",
+            "aa",
+            "aba",
+            "::",
+            "\u{e9}",
+            "\r\n",
+            long_overlapping.as_str(),
+            long_disjoint.as_str(),
+        ];
+        let strings = |pieces: Vec<&str>| {
+            LispExp::proper_list(
+                pieces
+                    .into_iter()
+                    .map(|p| LispExp::string(p.into()))
+                    .collect(),
+            )
+        };
+        let split = |args: &[LispExp<()>]| pointer(args, env.clone(), &()).unwrap();
+        for text in &texts {
+            let s = LispExp::string(text.clone());
+            assert_eq!(
+                split(std::slice::from_ref(&s)),
+                strings(text.split_whitespace().collect()),
+                "{text:?}"
+            );
+            let chars = text.char_indices();
+            assert_eq!(
+                split(&[s.clone(), LispExp::string(String::new())]),
+                strings(chars.map(|(at, c)| &text[at..at + c.len_utf8()]).collect()),
+                "{text:?}"
+            );
+            for sep in separators {
+                assert_eq!(
+                    split(&[s.clone(), LispExp::string(sep.into())]),
+                    strings(text.split(sep).collect()),
+                    "{text:?} on {sep:?}"
+                );
+            }
+        }
     }
 
     #[test]

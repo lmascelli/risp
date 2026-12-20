@@ -1,0 +1,409 @@
+LISTA DI CONTROLLO PER LA MIGRAZIONE A GC-RISP (C6)
+===================================================
+
+Revisioni lette: main 40429e4 ("risp fixes patch") e gc-risp 70edf77
+("arena get allocate various fixes"), il 20/12/2026, in sola lettura.
+Su gc-risp non e stato cambiato niente.
+
+Uso. La lista non e un piano: gc-risp procede per incrementi piccoli e
+li scegli tu. Ogni voce dice che cosa garantisce oggi il main, dove lo
+si vede (sorgente e test) e che cosa decidere o verificare quando
+l'incremento tocca quell'area. Spunta una voce solo quando un test di
+gc-risp la prova. Le voci marcate (DECIDERE) non hanno una risposta
+ovvia nel nuovo modello; le altre sono contratti da conservare, salvo
+un cambiamento deciso e annotato.
+
+I test del main sono la fonte di verita: 585 test in src/tests e 12
+in src/tests/perf, per file nella sezione 16. Le schede citate
+(RISP-NN) sono in doc/todo.txt del main.
+
+
+0. COSA C'E OGGI IN GC-RISP
+---------------------------
+
+- Runtime con un RuntimeId unico da un contatore atomico (compare and
+  exchange; panic se si esaurisce).
+- Arena a pagine di 256 slot; uno slot ha generation e Object. allocate
+  restituisce (indice, generation); get controlla la generation.
+- Value = Integer(i64) | Object(ObjectRef { runtime_id, slot,
+  generation }); Object = String.
+- Feature perf-alloc gia dichiarata in Cargo.toml.
+
+Osservazioni da tenere presenti (non sono errori, il lavoro e agli
+inizi):
+- Runtime non possiede ancora un'Arena e nessun Value::Object viene
+  creato: ObjectRef non e ancora collegato ad allocate/get.
+- La generation parte da 1 e non cambia mai: finche non ci sono
+  liberazione e riuso degli slot, il controllo della generation non
+  scatta. Il primo test che libera e riusa uno slot deve provare che il
+  vecchio ObjectRef non vede l'oggetto nuovo.
+- Value non e Clone ne Debug ne PartialEq: i test del main confrontano
+  valori di continuo (assert_eq!), quindi servira presto un confronto.
+- Il numero e i64; nel main e soltanto f64 (sezione 2).
+
+
+1. ERRORI E DIAGNOSTICA
+-----------------------
+
+Main: EvalError in src/error.rs, 36 varianti; Display leggibile (RI-8);
+ParserError separato, esportato, #[non_exhaustive].
+
+[ ] Le categorie restano distinguibili dall'host: variabile non legata,
+    funzione non definita, numero e tipo degli argomenti (con il valore
+    ricevuto), forme speciali malformate, OutOfFuel, EvalDepthExceeded,
+    Signal { symbol, data }, RuntimeMessage. Non serve copiare le 36
+    varianti; serve che un host possa riconoscere le stesse situazioni.
+[ ] Throw { tag, value } e Yielded sono controllo di flusso, non errori:
+    condition-case non li intercetta.
+[ ] YieldNotAllowed attraversa condition-case senza chiamare gli
+    handler (INT-10; yield_tests).
+[ ] condition-case riconosce le condizioni (t ed error valgono per
+    tutte; i dati vengono da error_data in src/utils.rs, per esempio
+    (ATTESO OTTENUTO) per il numero di argomenti) senza ricorsione
+    (conditions_match_nested_symbols_and_wildcards,
+    deep_condition_matching_does_not_overflow_stack).
+[ ] Backtrace: push/pop dei frame per chiamata diretta; un errore lascia
+    i frame; condition-case che gestisce l'errore tronca ai frame di
+    prima (call_frame_depth / truncate_call_frames); unwind-protect
+    conserva l'origine durante la pulizia (backtrace_tests,
+    source_map_tests).
+[ ] (DECIDERE, RISP-29) Chi azzera il backtrace dopo un errore non
+    gestito: oggi l'host. Nel Runtime puo diventare stato interno
+    azzerato a ogni chiamata dall'host.
+[ ] UncorrectFunctionDefinition oggi copre casi diversi (lock, valore
+    non chiamabile, bootstrap). Nel nuovo errore conviene separarli: e
+    un cambiamento voluto, da annotare fra i comportamenti cambiati.
+
+
+2. VALORI, NUMERI E IDENTITA
+----------------------------
+
+[ ] (DECIDERE) Numeri. Il main ha solo Number(f64): (= 1 1.0) e vero,
+    1e5 si legge 100000, JSON tratta esatti gli interi fino a 2^53
+    (EXACT_INTEGER_LIMIT), equal conserva il comportamento di NaN
+    (equality_preserves_nan_behavior). gc-risp ha Integer(i64). Se
+    arrivano interi e float separati, cambiano =, eql, equal, la
+    stampa (1 contro 1.0), string-to-number, number-to-string, le
+    divisioni e JSON: ogni test numerico del main va classificato come
+    riusabile o "cambiato di proposito".
+[ ] nil e uno solo e canonico: (eq x nil) vale t per ogni nil prodotto
+    dall'interprete, anche quello restituito da spawn (RISP-28). Una
+    lista vuota costruita in Rust non deve diventare un secondo nil.
+[ ] eq e identita: sulle liste e le stringhe confronta l'oggetto,
+    su simboli il nome, sui numeri il valore; su Lambda, Primitive,
+    Native, Atom, Fiber e ThreadHandle l'oggetto condiviso (INT-7,
+    INT-8, equality_tests). Con l'arena, l'identita diventa
+    (runtime_id, slot, generation): due ObjectRef con lo stesso slot e
+    generation diversa non sono eq.
+[ ] equal e strutturale e iterativo, con una pila esplicita: liste
+    profonde un milione di livelli non consumano stack
+    (equality_handles_deeply_nested_lists); controlla code puntate,
+    lunghezze e chiavi delle mappe.
+[ ] memq e assq usano eq, member e assoc equal; member e memq
+    restituiscono la coda originale, (eq (member 2 l) (cdr l)) vale t
+    (RISP-06, RISP-07).
+[ ] Un ObjectRef di un altro Runtime e un errore, non un oggetto letto a
+    caso dall'arena sbagliata: e il motivo del runtime_id, va provato
+    con un test appena due Runtime convivono.
+
+
+3. SIMBOLI
+----------
+
+Main: obarray globale di processo (src/lispexp.rs), nil e t in
+OnceLock; sweep dei nomi non piu usati quando la tabella raggiunge
+sweep_at, poi sweep_at = max(2 * rimasti, 1024) (RISP-33).
+
+[ ] (DECIDERE) Simboli per processo o per Runtime. Nel main sono di
+    processo, quindi eq fra thread e fra VM e gratuito. Con un'arena per
+    Runtime e naturale metterli nell'arena; allora un simbolo che passa
+    da un Runtime all'altro va reinternato e la sezione 10 lo deve
+    dire.
+[ ] La tabella non cresce senza limite con nomi creati da programmi
+    (intern, read di testo arbitrario): oggi lo garantisce lo sweep, in
+    gc-risp lo garantisce la raccolta se i simboli sono oggetti.
+[ ] Parole riservate: t, nil e le keyword non si legano in setq, let,
+    let*, defvar, defconst, dolist, dotimes, ne come parametri
+    (RISP-03, INT-22; *_rejects_reserved_bindings).
+
+
+4. LETTORE
+----------
+
+Main: src/parser.rs, lettore iterativo con pila di frame sullo heap,
+modi Code/Data/Template; limite di profondita 256 (MAX_READ_DEPTH),
+regolabile con LispContext::read_depth_limit e Parser::with_max_depth.
+
+[ ] Niente ricorsione nativa nel lettore: la profondita e un limite di
+    memoria, non di stack; oltre il limite TooDeep.
+[ ] Fine del testo e input incompleto distinti (RISP-29): VoidExp solo
+    per la fine pulita (anche dopo spazi e commenti); DanglingPrefix
+    per ', #', `, , e ,@ senza espressione; is_incomplete() vera per
+    le Unclosed* e per DanglingPrefix, cosi una REPL chiede un'altra
+    riga; read traduce le incomplete in end-of-file.
+[ ] Grammatica dei numeri (RISP-11): .9, +5, 1e5, 2.5e-3 sono numeri;
+    1e e 1e+ restano simboli; inf e NaN non sono numeri letterali.
+[ ] Delimitatori dei simboli (RISP-12): CR e CRLF, parentesi, apici e
+    punto e virgola chiudono un simbolo; la fine del testo emette il
+    simbolo e non produce altri token (LET-1).
+[ ] #'X si legge (function X); ?a e ..5 restano simboli (reader_tests,
+    read_print_tests).
+[ ] Punti fuori posto ([1 . 2], {a .}, ". a", '.) danno un errore di
+    token inatteso (reader_tests).
+[ ] Recupero dopo un errore numerico (LET-6): il token sbagliato viene
+    scartato per intero e la lettura riprende dopo.
+[ ] Le posizioni (SourceMap, Location) sono legate alle forme lette
+    dalla stessa mappa che l'host passa al contesto.
+
+
+5. STAMPA
+---------
+
+[ ] write_readable e prin1-to-string scrivono testo che read rilegge in
+    un valore equal; cio che non si puo rileggere (chiusure, atomi,
+    fiber, host) e Unreadable, e readablep lo dice.
+[ ] prin1-to-string e readablep rifiutano valori piu profondi del
+    limite di lettura, cosi cio che scrivono si rilegge
+    (write_readable_within).
+[ ] La stampa e iterativa: liste e vettori profondi non consumano stack.
+[ ] format non ridecodifica le barre rovesciate (INT-12); %S e come %s
+    (lisp_display): (format "%S" "a") vale "a", a differenza di Emacs.
+
+
+6. VALUTAZIONE
+--------------
+
+[ ] Limite di stack, non di passi (RISP-27, RI-1): il passo piu esterno
+    di ogni thread legge eval_stack_budget (default 512 KiB in release,
+    1,5 MiB in debug); un passo che partirebbe oltre il budget da
+    EvalDepthExceeded; le chiamate in coda non annidano. Un thread di
+    spawn ha uno stack di budget + 2 MiB (eval_depth_tests).
+[ ] if valuta tutte le forme else in ordine, l'ultima in coda (RISP-16).
+[ ] Argomenti in eccesso rifiutati dove la firma e fissa (RISP-15): per
+    esempio (make-atom 1 2), (reset a 2 3), (resume f 2).
+[ ] Testa calcolata: una Primitive ottenuta da un'espressione si
+    chiama (RISP-09); functionp vero solo per cio che si puo davvero
+    chiamare (RISP-10).
+[ ] Alias di funzione: catene, alias verso un nome assente, cicli
+    rilevati, ricorsione in coda attraverso un alias (RISP-08,
+    function_aliases).
+[ ] Le macro ricevono gli argomenti come dati (cons), non come forme
+    interne: (defmacro m (x) (list 'quote (car x))) e (m (+ 1 2)) vale
+    + (RISP-02).
+[ ] Backquote a piu livelli, code puntate, vettori e mappe, splice non
+    rivalutati, errori prima degli effetti successivi (RISP-13, RISP-14;
+    i backquote_* in stack_safety_tests). Iterativo.
+[ ] Legami: setq di un nome assente lega globale (INT-3); defun e
+    defvar dentro una funzione sono locali; add-to-list,
+    append-to-list e remove-from-list aggiornano l'ambiente che
+    possiede il legame e saltano i duplicati fra i nuovi elementi
+    (RISP-04, RISP-05; lexical_context, handshake).
+[ ] function: (function (lambda ...)) e una chiusura sull'ambiente
+    corrente; ogni altro argomento torna com'e (RISP-12 aggiornamento).
+[ ] dolist e dotimes pagano un'unita per giro anche con il corpo vuoto.
+
+
+7. CARBURANTE
+-------------
+
+Main: src/fuel.rs, FuelMeter con budget; FuelScope per thread, nidificato
+senza ricarica; with_unwind con riserva separata; measure per i test.
+
+[ ] FuelScope resta sul thread che lo crea (non Send; test compile_fail,
+    RISP-01). Uno scope interno non ricarica il budget di quello
+    esterno.
+[ ] La riserva di unwind-protect non entra nella valutazione ordinaria
+    e le pulizie annidate la condividono (INT-1).
+[ ] Tabella degli addebiti da conservare, perche i conti del rapporto
+    perf (16 righe fuel PASS) restino confrontabili:
+      - un'unita all'ingresso di ogni passo di valutazione;
+      - un'unita per cella, pagata quando la cella si raggiunge, nelle
+        visite di liste (expect_list, length, nth, last, memq, assq...),
+        cosi una lista enorme si ferma in tempo (RISP-18);
+      - equal: un'unita per coppia di nodi, durante il confronto; due
+        liste uguali di mille numeri costano 2001;
+      - le mutazioni di lista pagano tutto prima di cambiare la
+        variabile: un budget che finisce la lascia com'era;
+      - stringhe: un'unita per byte ricevuto, prima del lavoro;
+        make-string e format pagano i byte del risultato, make-string
+        prima di allocare (RISP-19);
+      - charge non satura: un conto oltre u32 si paga in piu addebiti.
+[ ] (DECIDERE) L'arena e un nuovo punto di costo: addebitare ogni
+    allocazione, o solo il lavoro come oggi. Se si addebita
+    l'allocazione, i conti del rapporto cambiano e vanno ripresi tutti
+    insieme, non uno per volta.
+[ ] Un budget esaurito durante una raccolta non deve lasciare l'arena a
+    meta: la raccolta non paga carburante, oppure si ferma solo fra due
+    fasi complete.
+
+
+8. RADICI, NATIVE E RIENTRO
+---------------------------
+
+Main: tutto e Arc, quindi un valore tenuto in Rust e vivo per
+costruzione. In gc-risp questa garanzia sparisce ed e il punto piu
+delicato.
+
+[ ] (DECIDERE) Come un valore tenuto da codice Rust resta vivo durante
+    una raccolta: radici esplicite (handle con Drop che le toglie),
+    raccolta solo in punti sicuri dove nessun frame Rust tiene
+    ObjectRef non registrati, o entrambe.
+[ ] Native (LispNative: Fn + Send + Sync, con stato catturato) e
+    Primitive ricevono argomenti che restano vivi per tutta la
+    chiamata, anche se la native rientra nell'interprete (call_callable)
+    e quel rientro alloca.
+[ ] Lo stato catturato da una Native puo contenere valori Lisp: sono
+    radici finche la Native e viva.
+[ ] Nessun codice Lisp sotto un lock dell'interprete, e nessun Drop di
+    valori Lisp sotto un lock: i 10 test di drop_reentry_tests provano
+    che sostituire variabili, funzioni, macro, proprieta, atomi
+    (reset, compare-and-set, swap) e frame delle fiber rilascia il lock
+    prima di liberare il vecchio valore. Con l'arena il Drop non chiama
+    codice utente, ma un finalizzatore o una native catturata si: la
+    regola resta.
+[ ] Gli ambienti restituiti dall'host (setup_base_env, bootstrap_vm)
+    restano utilizzabili dopo una raccolta.
+
+
+9. MEMORIA, DROP E CICLI
+------------------------
+
+Main: Drop iterativo con una lista di lavoro (src/types.rs) per cons,
+vettori, mappe, atomi, chiusure e ambienti (RISP-26); i cicli
+Env <-> chiusura restano non liberati (RISP-25, INT-6).
+
+[ ] Liberare catene profonde un milione non consuma stack:
+    cons_drop_tests, container_drop_tests e i deep_*_is_freed_* di
+    stack_safety_tests. Con l'arena gli oggetti si riferiscono per
+    indice e il Drop dell'arena non ricorre; la fase di marcatura invece
+    si: deve usare una pila esplicita e passare gli stessi test.
+[ ] Un ciclo Env <-> chiusura viene raccolto: e il criterio che chiude
+    RISP-25. Serve un test che lo misuri (conteggio degli slot vivi
+    prima e dopo), non un benchmark.
+[ ] Una chiusura ancora tenuta dall'host non viene invalidata dalla
+    raccolta (titolo di RISP-25); un ObjectRef di uno slot riusato da
+    un errore chiaro, mai un altro oggetto (generation).
+[ ] (DECIDERE) Quando si raccoglie: a soglia di allocazioni, a richiesta
+    dell'host, alla chiusura del Runtime. Il main non ha nessuno dei
+    tre; la chiusura del Runtime e il minimo e libera anche i cicli.
+
+
+10. THREAD, VM E SPAWN
+----------------------
+
+Main: valori Send + Sync (Arc e RwLock); spawn e fire-and-forget,
+restituisce il nil canonico; un thread rifiutato dal sistema e un
+RuntimeMessage "spawn: ..." (RISP-28); begin_thread_evaluation arma il
+carburante del nuovo thread.
+
+[ ] (DECIDERE) Con un'arena per Runtime un Value non attraversa i thread
+    da solo. Possibili: un Runtime per thread con copia dei valori al
+    passaggio, un'arena condivisa con lock, o niente thread nella prima
+    versione. La scelta decide anche le sezioni 3 e 8.
+[ ] (DECIDERE, RISP-28) Handle di spawn con risultato, errore e join,
+    cancellazione e numero dei task: il main li rinvia a gc-risp.
+[ ] (DECIDERE, RISP-27) Quote per VM: memoria (slot dell'arena per
+    Runtime), carburante, stack. Il runtime_id rende naturale una
+    quota per Runtime.
+[ ] Piu thread che mutano lo stato dell'host e un atomo condiviso
+    (thread_tests): il comportamento resta, qualunque sia il modello.
+
+
+11. ATOMI
+---------
+
+[ ] make-atom, deref, reset (e reset restituisce il valore nuovo).
+[ ] (compare-and-set ATOM OLD NEW) confronta con eq sotto il lock di
+    scrittura e restituisce t o nil (RISP-30).
+[ ] (swap ATOM F &rest ARGS) chiama F fuori dal lock, poi scrive con lo
+    stesso confronto; se l'atomo e cambiato ricomincia dal valore nuovo,
+    un'unita di carburante per tentativo; F puo leggere l'atomo.
+[ ] Nessun aggiornamento perso con piu thread (era la sonda di RISP-30).
+
+
+12. FIBER E YIELD
+-----------------
+
+[ ] Stati Suspended, Running e Done; resume su una fiber Running o Done
+    restituisce nil senza cambiarne lo stato; la guardia del resumer
+    impedisce i rientri (INT-9).
+[ ] yield solo in posizione di istruzione ripristinabile; altrove
+    YieldNotAllowed. resume_frames riprende la continuazione, innermost
+    per primo (yield_tests, 29 test, i piu numerosi a livello Lisp).
+[ ] Le continuazioni delle fiber sono radici per la raccolta.
+
+
+13. STRINGHE E CONVERSIONI
+--------------------------
+
+[ ] string-to-number legge con il lexer del lettore: solo numeri finiti
+    che il lettore leggerebbe, con spazi intorno; ogni altro testo vale
+    0, compresi inf, NaN, 1e309, "12abc" e "12 ;x" (RISP-24).
+[ ] substring come Emacs: indici interi, negativi dalla fine, nil vale
+    il default; indice non intero: wrong-type-argument con (integerp X);
+    fuori intervallo: args-out-of-range.
+[ ] make-string: checked_mul, try_reserve_exact, rifiuto oltre isize::MAX
+    prima dell'addebito, conteggi zero o negativi (RISP-19).
+[ ] split-string: senza separatore taglia sugli spazi e toglie i pezzi
+    vuoti; con "" da i singoli caratteri; altrimenti taglia sulle
+    occorrenze letterali del separatore (non una regex come in Emacs).
+[ ] Conversione numerica senza saturazione silenziosa (INT-14).
+
+
+14. BOOTSTRAP E INGRESSO DELL'HOST
+----------------------------------
+
+[ ] bootstrap_vm verifica matematica e fiber dentro un let*, senza
+    lasciare nomi nell'ambiente restituito; la fiber di prova arriva a
+    Done; un controllo fallito da un messaggio col nome del controllo,
+    il valore ottenuto e quello atteso (RISP-17; handshake.rs).
+[ ] (RISP-31) La facciata nuova (Runtime) non deve esporre di piu di
+    quello che il main garantisce senza dirlo: ogni metodo pubblico
+    nuovo e una decisione annotata.
+
+
+15. DOCUMENTAZIONE E STRUMENTI
+------------------------------
+
+[ ] L'indice delle primitive base (man/risp-base-index.txt, 114 nomi)
+    coincide con (all-functions): documentation_tests.
+[ ] CI: check, test, test perf-alloc, rustfmt bloccante e clippy; il
+    rapporto perf con conti esatti di carburante e allocazioni, senza
+    tempi (RISP-23). gc-risp ha gia la feature perf-alloc.
+[ ] Il manuale (doc/architettura-interprete.typ) descrive il main: per
+    gc-risp serve un manuale nuovo o una sezione separata, non una
+    correzione di quello.
+
+
+16. RIUSO DEI TEST DEL MAIN
+---------------------------
+
+Conti di #[test] a 40429e4. "Lisp" = scritti soprattutto come
+programmi Lisp valutati da testo, adattabili cambiando solo l'aiutante
+che valuta; "interni" = costruiscono LispExp, Env o Arc a mano e vanno
+riscritti sulla nuova API; "da ripensare" = provano un dettaglio del
+modello ad Arc che in gc-risp cambia natura.
+
+  Lisp (riuso con un aiutante nuovo):
+    yield_tests 29, lisp_core_compliance_tests 73, base_env_tests 106,
+    nonlocal_exit_tests 20, lexical_context 11, function_aliases 10,
+    symbol_tests 26, vector_map_tests 19, json_tests 17,
+    documentation_tests 15, eval_depth_tests 10
+  Lettore (riuso se Parser e ParserError restano simili):
+    lexer_tests 21, parser_tests 42, reader_tests 20,
+    read_print_tests 22, printing_tests 4, source_map_tests 5
+  Interni (da riscrivere sulla nuova API):
+    eval_tests 28, syntax_conversion 8, equality_tests 7, fuel 29,
+    handshake 6, fiber_tests 4, thread_tests 4, backtrace_tests 6
+  Da ripensare (modello di memoria):
+    cons_drop_tests 4, container_drop_tests 8, drop_reentry_tests 10,
+    stack_safety_tests 21 (i backquote_* sono Lisp e si riusano; i
+    deep_*_is_freed_* diventano test della marcatura)
+  perf: allocation_workloads 5, allocations 2, report 3, mod 2; i conti
+    di allocazione del main non valgono per l'arena: vanno rifatti come
+    nuovo riferimento, non confrontati.
+
+Prima di riusare un test, guardane l'atteso: alcuni provano un
+comportamento deciso nei gruppi B e C (substring, string-to-number,
+#', spawn, DanglingPrefix). Se gc-risp decide diversamente, il test va
+in "cambiati di proposito" con la ragione, non adattato in silenzio.
