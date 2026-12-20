@@ -1224,8 +1224,9 @@ aggiornamento (20/12/2026): commit df9b997, che riunisce risp-piccole;
   dell'input e quella di UnclosedList riverificate su lex_next_token: un
   simbolo alla fine torna in Default e la fine non produce altri token;
   (a e (a ;c danno UnclosedList. Tolti i due rimandi.
-aggiornamento (20/12/2026): commit "doc: the manual describes
-  with_unwind, not begin_unwind" (hash da annotare dopo l'applicazione).
+aggiornamento (20/12/2026): commit 621086e, che riunisce
+  risp-rimanenti; qui "doc: the manual describes with_unwind, not
+  begin_unwind".
   Controllo meccanico di tutto il manuale: ogni identificatore fra apici
   inversi cercato nel sorgente e nell'indice base, ogni nome Lisp fra le
   primitive e le forme speciali. Restavano superati begin_unwind e
@@ -1235,6 +1236,17 @@ aggiornamento (20/12/2026): commit "doc: the manual describes
   le righe with_unwind e set_budget fra le operazioni del carburante e
   eval_stack_budget fra gli hook. Il manuale compila senza errori ne
   avvisi (typst 0.15.2); pagine 13, 41, 47 e 52 guardate.
+aggiornamento (20/12/2026): commit "doc: appendix A follows the cards"
+  (hash da annotare dopo l'applicazione). L'Appendice A rimandava come
+  aperte a schede gia chiuse: LET-4, INT-11, INT-15, INT-16, INT-17,
+  INT-19, INT-22, INT-24, DOC-2 e DOC-3 dicono ora risolto, DOC-1
+  parziale come RISP-22. INT-2 dice il limite sullo stack nativo al
+  posto di MAX_EVAL_DEPTH, che non esiste piu; INT-3, INT-13, INT-20,
+  LET-3 e la riga degli alias dicono quanto hanno chiuso RISP-04,
+  RISP-19, RISP-17, read_depth_limit e RISP-08/09/10.
+verifiche eseguite (20/12/2026): stati presi dagli Esiti delle schede su
+  621086e; MAX_EVAL_DEPTH, eval_stack_budget e read_depth_limit cercati
+  in src/; righe oltre 78 colonne ancora 9, solo ASCII nelle righe nuove.
 parti rinviate: la prosa non e stata riletta riga per riga, solo i nomi
   controllati; doc/architettura-interprete.pdf va rigenerato da chi lo
   pubblica.
@@ -1767,8 +1779,8 @@ e distruttori resta successivo e separato dai fix funzionali.
 
 Esito
 stato: parziale
-commit applicato: "doc: migration checklist for gc-risp" (hash da
-  annotare dopo l'applicazione), che aggiunge
+commit applicato: 621086e, che riunisce risp-rimanenti; qui "doc:
+  migration checklist for gc-risp", che aggiunge
   doc/gc-risp-lista-di-controllo.txt.
 fatto (20/12/2026): lista letta su main 40429e4 e gc-risp 70edf77, senza
   modificare gc-risp. Per area (errori, valori e numeri, simboli,
@@ -1876,9 +1888,10 @@ verifiche eseguite (19/12/2026, Rust 1.99.0): A/B come in doc/performance.md,
   locale con esito 0: test 554 + 3 + 2, con perf-alloc 561 + 3 + 2, fuel
   16 PASS e conti invariati, sei righe nuove di allocazioni; clippy 37 e
   80; rustfmt 111.
-aggiornamento (20/12/2026): commit "split-string builds its list
-  without a Vec of the pieces" e "format writes strings and symbols
-  straight into its result" (hash da annotare dopo l'applicazione).
+aggiornamento (20/12/2026): commit 621086e, che riunisce
+  risp-rimanenti; qui "split-string builds its list without a Vec of
+  the pieces" e "format writes strings and symbols straight into its
+  result".
   split-string costruisce la lista dall'ultimo pezzo: spazi e caratteri
   letti all'indietro, un separatore che non puo sovrapporsi a se stesso
   cercato dalla fine; "aa", "::" e i separatori oltre 64 byte tengono la
@@ -1984,8 +1997,9 @@ APPENDICE A - MIGRAZIONE DI TUTTI GLI ID DEL VECCHIO RAPPORTO
 
 LET-1: correzione presente: EOF dei simboli non genera token infiniti.
 LET-2: correzione presente: token non ammessi producono ParserError.
-LET-3: correzione presente: lettore iterativo e limite MAX_READ_DEPTH.
-LET-4: aperto -> RISP-11; politica delle conversioni -> RISP-24.
+LET-3: correzione presente: lettore iterativo e limite MAX_READ_DEPTH,
+       che l'ospite cambia con read_depth_limit.
+LET-4: risolto -> RISP-11 (grammatica dei numeri) e RISP-24 (conversioni).
 LET-5: risolto -> RISP-12. #'X si legge (function X); ?a resta un simbolo
        finche Risp non decide di avere caratteri come valori.
 LET-6: correzione presente: reset_after_error/discard_numeric_tail;
@@ -1993,10 +2007,11 @@ LET-6: correzione presente: reset_after_error/discard_numeric_tail;
 
 INT-1: correzione presente: cleanup con riserva separata e scope.
        Non equivale a una quota generale di memoria o a budget per VM.
-INT-2: correzione presente: EVAL_DEPTH e MAX_EVAL_DEPTH.
-       Limite fisso e configurazione futura restano RISP-27.
+INT-2: correzione presente: la profondita si misura sullo stack nativo,
+       con un budget che l'ospite sceglie (eval_stack_budget, 8dee5f5).
+       Quote per VM -> RISP-27.
 INT-3: correzione presente: setq di nome assente usa set_root_variable.
-       L'analogo problema nelle primitive sulle liste resta RISP-04.
+       Le primitive sulle liste aggiornano il binding giusto (RISP-04).
 INT-4: ampiamente corretto: visita iterativa di cons/Form/Vector/Map,
        confronto, stampa, conversioni di sintassi e backquote strutturale.
        Il main contiene regressioni dedicate. Atomi, chiusure e ambienti
@@ -2011,34 +2026,36 @@ INT-8: correzione presente: SharedFiber confronta l'Arc condiviso.
 INT-9: correzione presente: Suspended/Running/Done e guardia del resumer.
 INT-10: correzione presente: YieldNotAllowed attraversa condition-case.
         Non significa che il yield sia ora supportato nella forma protetta.
-INT-11: aperto -> RISP-13/14; la visita e gia iterativa.
+INT-11: risolto -> RISP-13/14; la visita e iterativa.
 INT-12: correzione presente: format non ridecodifica i backslash.
 INT-13: parziale: checked_mul e try_reserve_exact presenti;
-        fuel -> RISP-19; quote -> RISP-27.
+        fuel prima dell'allocazione risolto (RISP-19); quote -> RISP-27.
 INT-14: correzione presente: conversione numerica senza saturazione
         e %d finito troncato senza cast fuori intervallo.
-INT-15: aperto -> RISP-04/05/18. Firma &rest intenzionale e documentata;
+INT-15: risolto -> RISP-04/05/18. Firma &rest intenzionale e documentata;
         non trasformarla automaticamente nella firma Emacs.
-INT-16: aperto -> RISP-06/07.
-INT-17: da separare in contratto linguistico -> RISP-24, con RISP-11.
+INT-16: risolto -> RISP-06/07.
+INT-17: risolto -> RISP-24 (contratto delle conversioni), con RISP-11.
 INT-18: parziale -> RISP-28. spawn restituisce il nil canonico.
-INT-19: aperto -> RISP-17. Un Env figlio da solo non basta per setq.
-INT-20: parziale -> RISP-29, EOF e incompleto distinti; bootstrap: RISP-17.
+INT-19: risolto -> RISP-17: la verifica lega i suoi valori in un let*.
+INT-20: parziale -> RISP-29, EOF e incompleto distinti; bootstrap risolto
+        (RISP-17).
 INT-21: risolto -> RISP-30 (compare-and-set e swap); esempi -> RISP-22.
-INT-22: parziale: parametri delle lambda protetti; altri binding -> RISP-03.
+INT-22: risolto -> RISP-03: lambda, setq, let, let*, defvar, defconst,
+        dolist e dotimes rifiutano i nomi riservati.
 INT-23: correzione presente: function-doc restituisce nil sul caso residuale.
-INT-24: aperto, contratto da scegliere -> RISP-16.
+INT-24: risolto -> RISP-16: le forme else si valutano tutte, come in Emacs.
 
-DOC-1: (rapporto Risp) aperto -> RISP-22.
-DOC-2: (rapporto Risp) aperto -> RISP-20.
-DOC-3: (rapporto Risp) aperto -> RISP-21.
+DOC-1: (rapporto Risp) parziale -> RISP-22.
+DOC-2: (rapporto Risp) risolto -> RISP-20.
+DOC-3: (rapporto Risp) risolto -> RISP-21.
 I DOC del vecchio rapporto rsedit hanno una numerazione diversa: non vanno
 confusi con questi tre ID. Le schede solo editor non appartengono a Risp.
 
 ALTRE CORREZIONI GIA PRESENTI DA NON RIPETERE
 - ParserError e esportato pubblicamente da src/lib.rs.
 - call_callable risolve gli alias iterativamente e rifiuta i cicli;
-  restano da uniformare gli altri ingressi (RISP-08/09/10).
+  gli altri ingressi seguono la stessa regola (RISP-08/09/10).
 - Le sostituzioni in Env e reset dell'atom rilasciano il valore precedente
   fuori dal lock; mantenere questo comportamento nei fix successivi.
 - Esistono test di stack-safety, conversioni e rientri del Drop registrati.
