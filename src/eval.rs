@@ -1142,13 +1142,21 @@ fn eval_special_form_or_call_step<T: LispContext>(
             } else {
                 if let LispExp::Symbol(macro_name) = &args[0] {
                     let (params, optionals, rest) = parse_lambda_params(&args[1])?;
+                    // A leading string is the docstring when a body follows, as
+                    // in defun; alone it is the body.
+                    let (doc, body) = match &args[2..] {
+                        [LispExp::String(doc), body @ ..] if !body.is_empty() => {
+                            (Some(Arc::new(doc.to_string())), body)
+                        }
+                        body => (None, body),
+                    };
                     let lambda = Lambda {
                         params,
                         optionals,
                         rest,
-                        body: args[2..].to_vec(),
+                        body: body.to_vec(),
                         env: env.clone(),
-                        doc: None,
+                        doc,
                     };
                     env.set_macro(macro_name.to_string(), LispExp::lambda(lambda));
                     Ok(EvalStep::Done(LispExp::symbol(macro_name.to_string())))

@@ -238,6 +238,34 @@ mod tests {
     }
 
     #[test]
+    fn defmacro_keeps_its_docstring_as_defun_does() {
+        let env = env_with_primitives();
+        let source = "(defmacro twice (x) \"Evaluate X twice.\" (list 'progn x x))
+                      (defmacro only-doc () \"only\")
+                      (list (twice 1) (only-doc))";
+        let mut parser = Parser::new(source);
+        let mut value = LispExp::nil();
+        while let Ok(form) = parser.next() {
+            value = eval(&form, env.clone(), &()).unwrap();
+        }
+        // A docstring followed by a body is not part of the body.
+        assert_eq!(value, eval_ok("'(1 \"only\")"));
+        let Some(LispExp::Lambda(twice)) = env.get_macro("twice") else {
+            panic!("twice is not a macro");
+        };
+        assert_eq!(
+            twice.doc.as_deref().map(String::as_str),
+            Some("Evaluate X twice.")
+        );
+        assert_eq!(twice.body.len(), 1);
+        // Alone, the string is the body, as in defun.
+        let Some(LispExp::Lambda(only_doc)) = env.get_macro("only-doc") else {
+            panic!("only-doc is not a macro");
+        };
+        assert_eq!(only_doc.doc, None);
+    }
+
+    #[test]
     fn macro_arguments_are_nested_data_without_evaluation() {
         assert_eq!(
             eval_ok("\
@@ -436,6 +464,52 @@ mod tests {
             eval_err("(substring \"hi\" 1 0)"),
             EvalError::RuntimeMessage(_)
         ));
+    }
+
+    #[test]
+    fn substring_cuts_by_characters_as_the_vector_of_chars_did() {
+        // The previous implementation, kept as the reference.
+        fn reference(s: &str, start: Option<f64>, end: Option<f64>) -> Option<String> {
+            let chars: Vec<char> = s.chars().collect();
+            let len = chars.len() as i64;
+            let normalize = |i: i64| if i < 0 { (len + i).max(0) } else { i.min(len) };
+            let start = start.map_or(0, |n| normalize(n as i64));
+            let end = end.map_or(len, |n| normalize(n as i64));
+            (start <= end).then(|| chars[start as usize..end as usize].iter().collect())
+        }
+        let env = env_with_primitives();
+        let Some(LispExp::Primitive { pointer, .. }) = env.get_function("substring") else {
+            panic!("substring is not a primitive");
+        };
+        let mut indices = vec![-1.5, -0.5, 0.5, 3.7, 1e20, -1e20, f64::NAN];
+        indices.extend((-9..=9).map(f64::from));
+        for text in ["", "hello", "héllo", "a😀b€", "ééé"] {
+            let string = LispExp::string(text.into());
+            let mut calls = vec![(None, None)];
+            for &start in &indices {
+                calls.push((Some(start), None));
+                for &end in &indices {
+                    calls.push((Some(start), Some(end)));
+                }
+            }
+            for (start, end) in calls {
+                let mut args = vec![string.clone()];
+                args.extend(start.map(LispExp::number));
+                args.extend(end.map(LispExp::number));
+                let got = pointer(&args, env.clone(), &());
+                match reference(text, start, end) {
+                    Some(expected) => assert_eq!(
+                        got,
+                        Ok(LispExp::string(expected)),
+                        "{text:?} {start:?} {end:?}"
+                    ),
+                    None => assert!(
+                        matches!(got, Err(EvalError::RuntimeMessage(_))),
+                        "{text:?} {start:?} {end:?}: {got:?}"
+                    ),
+                }
+            }
+        }
     }
 
     #[test]

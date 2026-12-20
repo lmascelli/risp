@@ -2,13 +2,13 @@
 
 use crate::utils::condition_matches;
 use crate::{
-    Env, EvalError, LispContext, LispExp, Parser, eval, setup_base_env,
+    Env, EvalError, Lambda, LispContext, LispExp, Parser, SharedAtom, eval, setup_base_env,
 };
 use std::{
     collections::HashMap,
     io::Read,
     process::{Child, Command, Stdio},
-    sync::Arc,
+    sync::{Arc, RwLock, Weak},
     thread,
     time::{Duration, Instant},
 };
@@ -409,6 +409,74 @@ fn assert_deep_walk(case: &str) {
     );
 }
 
+/// Drop `value`, the only owner of a chain, and check that its innermost
+/// link was freed: a leak is reported apart from a stack overflow.
+fn drop_and_check_freed<V>(value: LispExp<Host>, innermost: Weak<V>) {
+    drop(value);
+    assert!(innermost.upgrade().is_none(), "the chain was not freed");
+}
+
+fn check_deep_atom_chain() {
+    let innermost = Arc::new(RwLock::new(LispExp::number(0.0)));
+    let weak = Arc::downgrade(&innermost);
+    let mut value = LispExp::Atom(SharedAtom(innermost));
+    for _ in 1..DEPTH {
+        value = LispExp::Atom(SharedAtom(Arc::new(RwLock::new(value))));
+    }
+    drop_and_check_freed(value, weak);
+}
+
+fn check_deep_env_chain() {
+    let root = Env::<Host>::new_root();
+    let weak = Arc::downgrade(&root);
+    let mut env = root;
+    for _ in 0..DEPTH {
+        env = Env::new_child(&env);
+    }
+    let closure = LispExp::lambda(Lambda {
+        params: vec![],
+        optionals: vec![],
+        rest: None,
+        body: vec![],
+        env,
+        doc: None,
+    });
+    drop_and_check_freed(closure, weak);
+}
+
+fn check_deep_closure_chain() {
+    // Each closure captures a scope that holds the previous closure.
+    let root = Env::<Host>::new_root();
+    let mut previous = LispExp::nil();
+    let mut first = None;
+    for _ in 0..DEPTH {
+        let scope = Env::new_child(&root);
+        scope.set_variable("g".into(), previous);
+        let lambda = Arc::new(Lambda {
+            params: vec![],
+            optionals: vec![],
+            rest: None,
+            body: vec![],
+            env: scope,
+            doc: None,
+        });
+        first.get_or_insert_with(|| Arc::downgrade(&lambda));
+        previous = LispExp::Lambda(lambda);
+    }
+    drop_and_check_freed(previous, first.unwrap());
+}
+
+fn check_deep_closure_chain_from_lisp() {
+    // The same chain built by a program; setq releases it during evaluation.
+    let source = format!(
+        "(let ((f nil))
+           (dotimes (i {DEPTH}) (setq f (let ((g f)) (lambda () g))))
+           (setq f nil))"
+    );
+    let result = eval_source(&source, environment());
+    assert_eq!(result, Ok(LispExp::nil()));
+}
+
 fn check_deep_backquote() {
     let mut template = LispExp::form(vec![symbol("unquote"), LispExp::number(42.0)]);
     for index in 0..DEPTH {
@@ -495,6 +563,34 @@ fn check_deep_conditions() {
     );
 }
 
+// RISP-26: these chains are built without trouble, but dropping them still
+// recurses once per link and overflows the probe's 2 MiB stack.  They stay
+// ignored until the memory model frees them iteratively.
+
+#[test]
+#[ignore = "RISP-26: dropping a deep atom chain overflows the stack"]
+fn deep_atom_chain_is_freed_without_recursion() {
+    assert_deep_walk("atom-chain");
+}
+
+#[test]
+#[ignore = "RISP-26: dropping a deep environment chain overflows the stack"]
+fn deep_env_chain_is_freed_without_recursion() {
+    assert_deep_walk("env-chain");
+}
+
+#[test]
+#[ignore = "RISP-26: dropping a deep closure chain overflows the stack"]
+fn deep_closure_chain_is_freed_without_recursion() {
+    assert_deep_walk("closure-chain");
+}
+
+#[test]
+#[ignore = "RISP-26: a program releasing a deep closure chain overflows"]
+fn program_releasing_a_deep_closure_chain_survives() {
+    assert_deep_walk("lisp-closure-chain");
+}
+
 #[test]
 #[ignore = "invoked only by the parent tests in a subprocess"]
 fn deep_walk_probe() {
@@ -503,6 +599,10 @@ fn deep_walk_probe() {
         "backquote" => check_deep_backquote,
         "nested-backquote" => check_deep_nested_backquote,
         "conditions" => check_deep_conditions,
+        "atom-chain" => check_deep_atom_chain,
+        "env-chain" => check_deep_env_chain,
+        "closure-chain" => check_deep_closure_chain,
+        "lisp-closure-chain" => check_deep_closure_chain_from_lisp,
         _ => panic!("unknown probe case: {case}"),
     };
 

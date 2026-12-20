@@ -12,7 +12,7 @@ const MAKE_STRING_DOC: &str = "(make-string COUNT STRING): Return COUNT copies o
 fn primitive_make_string<T: LispContext>(
     args: &[LispExp<T>],
     _env: Arc<Env<T>>,
-    _ctx: &T,
+    ctx: &T,
 ) -> Result<LispExp<T>, EvalError<T>> {
     exact_arity(args, 2)?;
     let count = expect_number(&args[0])?;
@@ -26,9 +26,18 @@ fn primitive_make_string<T: LispContext>(
     } else {
         0
     };
-    let capacity = count.checked_mul(c.len_utf8()).ok_or_else(|| {
-        EvalError::RuntimeMessage("make-string: requested size is too large".into())
-    })?;
+    // No string is longer than isize::MAX bytes: a larger request is refused
+    // before it is charged, as the reservation would refuse it.
+    let capacity = count
+        .checked_mul(c.len_utf8())
+        .filter(|&bytes| bytes <= isize::MAX as usize)
+        .ok_or_else(|| {
+            EvalError::RuntimeMessage("make-string: requested size is too large".into())
+        })?;
+    // One unit per character, paid before anything is reserved or written: a
+    // budget that cannot pay refuses the request without allocating. A host
+    // without metering sets no limit here beyond the reservation.
+    charge(ctx, count)?;
 
     let mut result = String::new();
     result.try_reserve_exact(capacity).map_err(|_| {
@@ -209,8 +218,10 @@ fn primitive_substring<T: LispContext>(
         });
     }
     let s = expect_string(&args[0])?;
-    let chars: Vec<char> = s.chars().collect();
-    let len = chars.len() as i64;
+    // Indices count characters. The slice is cut by byte offsets, so only the
+    // result is allocated; in ASCII text a character is a byte.
+    let ascii = s.is_ascii();
+    let len = if ascii { s.len() } else { s.chars().count() } as i64;
     let normalize = |i: i64| -> i64 { if i < 0 { (len + i).max(0) } else { i.min(len) } };
 
     let start = if args.len() >= 2 {
@@ -228,9 +239,16 @@ fn primitive_substring<T: LispContext>(
             "Args out of range for substring".into(),
         ));
     }
-    Ok(LispExp::string(
-        chars[start as usize..end as usize].iter().collect(),
-    ))
+    let byte = |index: i64| -> usize {
+        if ascii {
+            index as usize
+        } else {
+            s.char_indices()
+                .nth(index as usize)
+                .map_or(s.len(), |(offset, _)| offset)
+        }
+    };
+    Ok(LispExp::string(s[byte(start)..byte(end)].to_string()))
 }
 
 const UPCASE_DOC: &str = "(upcase STRING): Return a copy of STRING with all letters \

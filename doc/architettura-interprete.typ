@@ -24,7 +24,8 @@
   #code-block-size.update(9pt)
 ]
 
-// Un rimando a una scheda del rapporto sui problemi (rapporto-problemi.typ).
+// Un rimando a una scheda del vecchio rapporto sui problemi; l'Appendice A di
+// doc/todo.txt dice in quale scheda RISP-NN e confluita.
 #let rapporto(id) = text(size: 0.85em, fill: warm)[(→ #id)]
 
 #outline(depth: 2, indent: auto)
@@ -33,8 +34,8 @@
 = Introduzione
 // ===========================================================================
 
-Questo manuale spiega come funziona l'interprete Lisp che vive in
-`core/src/lisp/`. Segue un'espressione dal testo sorgente fino al valore e, a
+Questo manuale spiega come funziona Risp, l'interprete Lisp il cui sorgente
+vive in `src/`. Segue un'espressione dal testo sorgente fino al valore e, a
 ogni tappa, descrive le strutture che attraversa, l'algoritmo che le
 trasforma e il motivo per cui l'algoritmo è fatto così. È scritto per chi deve
 modificare l'interprete, estenderlo o incorporarlo in un altro programma.
@@ -42,15 +43,15 @@ modificare l'interprete, estenderlo o incorporarlo in un altro programma.
 L'interprete è #emph[agnostico rispetto al contesto]. Non conosce buffer,
 finestre, tasti o file: ogni suo tipo è generico su un parametro
 `T: LispContext`, e l'editor è soltanto uno dei `T` possibili. Il manuale
-compagno, #emph[L'editor di rsedit] (`architettura-editor.typ`), descrive
-l'altro lato del confine. Il documento `lisp-fibers.typ` approfondisce la
+compagno, #emph[L'editor di rsedit] (`architettura-editor.typ`, nel repository
+di rsedit), descrive l'altro lato del confine. Il documento `lisp-fibers.typ` approfondisce la
 storia e le scelte di progetto delle fiber; qui se ne descrive il meccanismo.
 
 #key[
-  Il confine è verificato, non solo dichiarato: il test `tests::layering_tests`
-  fallisce se un qualsiasi file sotto `lisp/` nomina un tipo dell'editor. Tutto
-  ciò che questo manuale dice vale quindi per qualunque host incorpori
-  l'interprete, compreso il contesto vuoto `()` usato dai test.
+  Il confine è verificato, non solo dichiarato: Risp è un crate a sé, che non
+  dipende da rsedit, quindi un suo file che nominasse un tipo dell'editor non
+  compilerebbe. Tutto ciò che questo manuale dice vale per qualunque host
+  incorpori l'interprete, compreso il contesto vuoto `()` usato dai test.
 ]
 
 == Come leggere questo manuale
@@ -71,17 +72,18 @@ un estratto corrisponde a una riga del file indicato sopra di esso.
 
 Questo manuale descrive il comportamento #emph[attuale] del codice, anche dove
 quel comportamento è un difetto. I difetti sono descritti, con la loro
-riproduzione e una correzione proposta, in un documento separato, il
-#emph[Rapporto sui problemi del codice] (`rapporto-problemi.typ`). Dove il
-manuale descrive un punto che il rapporto considera un difetto, un rimando
-come #rapporto("INT-1") indica la scheda corrispondente. Quando il difetto
-viene corretto, si aggiorna la descrizione qui e si toglie la scheda là.
+riproduzione e una correzione proposta, nelle schede RISP-NN di
+`doc/todo.txt`. Un rimando come #rapporto("INT-6") nomina una scheda del
+vecchio #emph[Rapporto sui problemi del codice], che non esiste più:
+l'Appendice A di `doc/todo.txt` dice in quale scheda RISP-NN è confluita.
+Quando il difetto viene corretto, si aggiorna la descrizione qui e si toglie
+il rimando.
 
 == Convenzioni
 
 - I nomi in `monospazio` sono identificatori del codice: tipi e funzioni Rust
   (`eval_step`), primitive e forme Lisp (`condition-case`), file (`eval.rs`).
-  I percorsi sono relativi a `core/src/lisp/`.
+  I percorsi sono relativi a `src/`.
 - «Forma» indica sempre un pezzo di #emph[codice]; «valore» o «dato» un
   risultato. La distinzione ha una controparte precisa nei tipi
   (@sintassi-dati).
@@ -97,11 +99,14 @@ viene corretto, si aggiorna la descrizione qui e si toglie la scheda là.
 #ref-table(
   columns: (auto, 1fr),
   header: ([File], [Contenuto]),
-  [`mod.rs`], [Dichiarazione dei moduli e superficie esportata verso l'editor.],
+  [`lib.rs`], [Dichiarazione dei moduli e superficie pubblica del crate (@esporta).],
   [`context.rs`], [Il trait `LispContext`: il contratto con l'host (@contratto).],
   [`lispexp.rs`], [`LispExp`, il tipo di ogni valore e di ogni forma; l'obarray dei simboli; uguaglianza e stampa.],
   [`types.rs`], [`ConsCell`, `Lambda`, `SharedAtom`, `Frame`, `FiberState`, `SharedFiber`, `LispPrimitive`.],
-  [`parser.rs`], [Il lettore: lexer a stati e parser a discesa ricorsiva (@lettore); `form_to_data`.],
+  [`parser.rs`], [Il lettore: lexer a stati e parser con una pila esplicita (@lettore); `form_to_data`.],
+  [`printer.rs`], [`write_readable`: la stampa che il lettore rilegge in un valore uguale.],
+  [`json.rs`], [`parse_json` e `write_json`, anch'essi con una pila esplicita.],
+  [`source_map.rs`], [`SourceMap` e `Location`: la posizione nel testo di ogni forma letta.],
   [`environment.rs`], [`Env`: variabili, funzioni, macro e proprietà dei simboli (@ambienti).],
   [`eval.rs`], [Il valutatore: trampolino, forme speciali, chiamate, sospensioni (@valutatore).],
   [`error.rs`], [`EvalError`: errori e uscite non locali (@errori).],
@@ -480,14 +485,16 @@ su cui la seconda si appoggia.
 #ref-table(
   columns: (3.2cm, 1fr),
   header: ([Coppia], [Quando sono uguali]),
-  [`Cons`, `Cons`], [Confronto strutturale, #emph[iterativo] lungo i `cdr`: un ciclo avanza sulle due catene, si ferma con `true` se le due celle correnti sono lo stesso `Arc` (`Arc::ptr_eq`, che evita anche di riscorrere una coda condivisa), con `false` al primo `car` diverso. I `car` sono confrontati con una chiamata ricorsiva.],
+  [`Cons`, `Cons`], [Confronto strutturale, #emph[iterativo] sia lungo i `cdr` sia dentro i `car`: le coppie ancora da confrontare stanno su una pila esplicita, quindi né una lista lunga né una annidata consumano lo stack. Due celle che sono lo stesso `Arc` sono uguali senza riscorrerle (`Arc::ptr_eq`, utile per una coda condivisa); il primo elemento diverso dà `false`.],
   [`Lambda`, `Lambda`], [Solo se sono la stessa chiusura (`Arc::ptr_eq`). Due chiusure scritte uguali sono diverse: confrontarle strutturalmente vorrebbe dire confrontare gli ambienti catturati.],
-  [`Form`, `Vector`, `Map`], [Confronto strutturale degli elementi (ricorsivo).],
+  [`Form`, `Vector`, `Map`], [Confronto strutturale degli elementi, sulla stessa pila esplicita.],
   [`Number`], [`f64 ==`: quindi `NaN` non è uguale nemmeno a sé stesso.],
   [`Symbol`, `String`], [Confronto del testo.],
   [`Atom`], [Stesso `Arc` (`SharedAtom` confronta con `Arc::ptr_eq`).],
-  [`Fiber`], [`SharedFiber` confronta gli indirizzi dei due involucri con `std::ptr::eq` #rapporto("INT-8").],
+  [`Fiber`], [Stessa fiber: `SharedFiber` confronta l'`Arc` condiviso (`Arc::ptr_eq`), quindi due copie dello stesso valore sono uguali.],
   [`Primitive`], [Stesso puntatore a funzione.],
+  [`Native`], [Stessa chiusura Rust (`Arc::ptr_eq` sul callback).],
+  [`ThreadHandle`], [Non ha un ramo: per `equal` un thread non è uguale nemmeno a sé stesso, mentre per `eq` lo è.],
   [varianti diverse], [Mai uguali: `(1 2)` come `Form` e come `Cons` sono diversi.],
 )
 
@@ -497,7 +504,7 @@ su cui la seconda si appoggia.
   columns: (2.4cm, 1fr),
   header: ([Primitiva], [Semantica]),
   [`equal`], [È `PartialEq`: il confronto strutturale profondo descritto sopra.],
-  [`eq`, `eql`], [Identità. Numeri e simboli si confrontano per valore; `nil` con `nil` (in entrambe le forme, simbolo e `()`); forme, cons, vettori, mappe e stringhe sono `eq` solo se sono #emph[la stessa] allocazione (`Arc::ptr_eq`). Per le altre varianti (lambda, atomi, fiber, primitive) non c'è un ramo, e il risultato è `nil` anche per un oggetto confrontato con sé stesso #rapporto("INT-7").],
+  [`eq`, `eql`], [Identità. Numeri e simboli si confrontano per valore; `nil` con `nil` (in entrambe le forme, simbolo e `()`); forme, cons, vettori, mappe e stringhe sono `eq` solo se sono #emph[la stessa] allocazione (`Arc::ptr_eq`). Lo stesso vale per lambda, atomi, fiber, thread e funzioni native; due primitive sono `eq` se hanno lo stesso puntatore a funzione (`fn_addr_eq`). Un oggetto confrontato con sé stesso è quindi sempre `eq`: `(eq f f)` vale `t` anche per una fiber.],
   [`=`, `<`, …], [Solo numeri; accettano un numero qualunque di argomenti e controllano l'intera catena (`compare_chain`).],
 )
 
@@ -541,28 +548,37 @@ come intero ogni numero finito e intero, senza la soglia di $10^15$ di `Debug`
 Una lista di un milione di elementi è una catena di un milione di `Arc`.
 Lasciata alla distruzione automatica, ogni cella libererebbe la propria coda
 dentro il proprio `drop`, e la profondità della ricorsione sarebbe la lunghezza
-della lista: lo stack si esaurirebbe e il processo terminerebbe. `ConsCell` ha
-quindi un `Drop` che scollega la catena in un ciclo:
+della lista: lo stack si esaurirebbe e il processo terminerebbe. `ConsCell`,
+`LispVec` (il contenuto di `Form` e `Vector`) e `LispMap` hanno quindi un
+`Drop` che stacca i figli strutturali e li libera in un ciclo, `drain`:
 
 #estratto("types.rs")[
 ```rust
-impl<T: LispContext> Drop for ConsCell<T> {
-    fn drop(&mut self) {
-        let mut next = std::mem::replace(&mut self.cdr, LispExp::nil());
-        while let LispExp::Cons(cell) = next {
-            match Arc::try_unwrap(cell) {
-                // l'ultimo proprietario: stacca la coda prima che la cella muoia
-                Ok(mut owned) => {
-                    next = std::mem::replace(&mut owned.cdr, LispExp::nil())
-                }
-                // qualcun altro tiene viva la coda: ci penserà lui
-                Err(_) => break,
-            }
-        }
+fn drop_cons<T: LispContext>(cell: &mut ConsCell<T>) {
+    let car = take_container(&mut cell.car);
+    let cdr = take_container(&mut cell.cdr);
+    if car.is_some() || cdr.is_some() {
+        drain(Cursor::Pair(car, cdr));
     }
 }
+// in drain, per ogni figlio strutturale:
+let child = match value {
+    LispExp::Cons(cell) => Arc::into_inner(cell).map(|mut owned| {
+        Cursor::Pair(take_container(&mut owned.car), take_container(&mut owned.cdr))
+    }),
+    LispExp::Form(items) | LispExp::Vector(items) => Arc::into_inner(items)
+        .map(|mut owned| Cursor::Values(std::mem::take(&mut owned.0).into_iter())),
+    LispExp::Map(map) => Arc::into_inner(map)
+        .map(|mut owned| Cursor::Entries(std::mem::take(&mut owned.0).into_values())),
+    _ => None,
+};
 ```
 ]
+
+`Arc::into_inner` riesce solo per l'ultimo proprietario: un figlio che qualcun
+altro tiene vivo resta a lui, e il ciclo passa oltre. I genitori non finiti
+aspettano su una pila; il primo sta in una variabile, così una catena semplice
+o un contenitore piatto non allocano nulla.
 
 #canvas(height: 2.9cm)[
   #node(1.5cm, 0.6cm, 1.8cm, 0.6cm, [cella 1], fill: warm.lighten(85%))
@@ -577,9 +593,13 @@ impl<T: LispContext> Drop for ConsCell<T> {
   #note(0.2cm, 1.5cm)[`drop` della cella 1: stacca la 2 (unico proprietario)\ e la libera, stacca la 3 e la libera; la 4 è tenuta viva\ da `b`: `try_unwrap` fallisce e il ciclo si ferma]
 ]
 
-Il ciclo scende solo lungo i `cdr`. Una lista annidata nei `car` (ogni
-elemento è la lista successiva) viene ancora liberata per ricorsione
-#rapporto("INT-4").
+Il ciclo scende nei `car` come nei `cdr`, e dentro vettori e mappe: una
+lista annidata nei `car` (ogni elemento è la lista successiva) si libera senza
+ricorsione. Restano fuori gli oggetti runtime: un atomo che contiene un altro
+atomo, una chiusura che trattiene il proprio ambiente, un ambiente che
+trattiene il padre. Una catena profonda di questi oggetti si libera ancora per
+ricorsione e, in debug già fra 2000 e 10000 anelli, esaurisce lo stack di un
+thread da 2 MiB (RISP-26).
 
 == Sintassi e dati: `Form` contro `Cons` <sintassi-dati>
 
@@ -601,7 +621,7 @@ e quelle che sono #emph[dati].
   #carrow((12.6cm, 2.25cm), (13.2cm, 2.25cm))
   #note(10.0cm, 3.1cm)[ciò che vedono `car`, `cdr`, `mapcar`:\ una catena di `ConsCell`]
 
-  #carrow((4.8cm, 2.0cm), (9.9cm, 2.0cm), label: [`form_to_data` (alla lettura, solo sotto `quote`)], dy: -8pt)
+  #carrow((4.8cm, 2.0cm), (9.9cm, 2.0cm), label: [lettore in modo `Data` (sotto `quote`) o `form_to_data`], dy: -8pt)
   #carrow((9.9cm, 2.55cm), (4.8cm, 2.55cm), label: [`data_to_form` (quando un dato viene valutato)], dy: 8pt, colour: accent)
 ]
 
@@ -613,7 +633,10 @@ rappresentazione all'altra.
 
 === `form_to_data`
 
-#estratto("parser.rs")[
+Il comportamento, scritto in forma ricorsiva; `parser.rs` fa la stessa visita
+con una pila esplicita di `Task`, così una forma profonda non consuma lo
+stack:
+
 ```rust
 pub fn form_to_data<T: LispContext>(exp: &LispExp<T>) -> LispExp<T> {
     match exp {
@@ -627,16 +650,18 @@ pub fn form_to_data<T: LispContext>(exp: &LispExp<T>) -> LispExp<T> {
     }
 }
 ```
-]
 
-La chiama il lettore, una volta sola, su ciò che sta sotto un `'`: `'(1 (2 3))`
-è già una catena di cons quando `quote` la restituisce, e la conversione non si
-ripete a ogni valutazione. Una lista puntata scritta nel sorgente è già una
-`Cons` (il lettore la costruisce con `improper_list`) e passa invariata.
+Il lettore non ne ha bisogno: sotto un `'` legge già in modo `Data`
+(@lettore), quindi `'(1 (2 3))` è una catena di cons quando `quote` la
+restituisce, e la conversione non si ripete a ogni valutazione. La usa la
+chiamata di una macro, che riceve i suoi argomenti come dati, ed è esportata
+per l'host. Una lista puntata è già una `Cons` e passa invariata.
 
 === `data_to_form`
 
-#estratto("utils.rs")[
+Anche qui il comportamento in forma ricorsiva; `utils.rs` visita liste e
+vettori con una pila esplicita:
+
 ```rust
 pub(super) fn data_to_form<T>(exp: &LispExp<T>) -> Result<LispExp<T>, EvalError<T>> {
     match exp {
@@ -658,7 +683,6 @@ pub(super) fn data_to_form<T>(exp: &LispExp<T>) -> Result<LispExp<T>, EvalError<
     }
 }
 ```
-]
 
 Fa il percorso inverso quando un #emph[dato] viene valutato: `(eval (list '+ 1 2))`
 e ogni espansione di macro, che produce dati, passano da qui. Tre dettagli:
@@ -712,8 +736,10 @@ e ogni espansione di macro, che produce dati, passano da qui. Tre dettagli:
 
 Il lettore trasforma il testo in un albero di `LispExp`. È fatto di due parti
 che collaborano: un #emph[lexer] a stati, che legge un carattere alla volta e
-produce #emph[token], e un #emph[parser] a discesa ricorsiva, che legge i token e
-costruisce le espressioni. Entrambe stanno in `parser.rs`, nella struttura
+produce #emph[token], e un #emph[parser] che legge i token e costruisce le
+espressioni con una pila esplicita di frame, senza ricorsione in Rust: un testo
+molto annidato non consuma lo stack, e oltre `MAX_READ_DEPTH` = 256 frame
+aperti la lettura si ferma con `TooDeep`. Entrambe stanno in `parser.rs`, nella struttura
 `Parser`.
 
 == L'interfaccia
@@ -741,6 +767,9 @@ pub struct Parser<'source> {
     current_token: Token,             // il token di anticipo del parser
     parens_stack: Vec<Token>,         // le aperture non ancora chiuse
     lexer_state: ParserLexerState,    // dove si trova il lexer in un token
+    located: Option<Located>,         // la SourceMap da riempire, se c'è
+    current_end: (u32, u32),          // dove finisce il token di anticipo
+    root_mode: Mode,                  // Code, o Data per Parser::for_data
 }
 ```
 ]
@@ -845,115 +874,87 @@ mappa   ::= "{" (chiave espr)* "}"         chiave ::= simbolo | stringa
 atomo   ::= numero | stringa | simbolo
 ```
 
-Ogni regola è una funzione. `next` guarda `current_token` e sceglie:
+Le regole non sono funzioni che si chiamano a vicenda. `next` chiama
+`read_next`, che tiene una pila di `ReadFrame`, uno per ogni contenitore o
+prefisso aperto, e un valore pronto, `ready`, da consegnare al frame in cima:
 
 #estratto("parser.rs")[
 ```rust
-pub fn next<T: LispContext>(&mut self) -> Result<LispExp<T>, ParserError> {
-    match self.current_token.clone() {
-        Token::Symbol(s) => { self.advance_token()?; Ok(LispExp::symbol(s)) }
-        Token::String(s) => { self.advance_token()?; Ok(LispExp::string(s)) }
-        Token::Number(n) => { self.advance_token()?; Ok(LispExp::number(n)) }
-        Token::LParen    => { self.advance_token()?; self.parse_list() }
-        Token::LSquared  => { self.advance_token()?; self.parse_vector() }
-        Token::LBracket  => { self.advance_token()?; self.parse_map() }
-        Token::Uninitialized => { self.advance_token()?; self.next() }
-        Token::Quote => {
-            self.advance_token()?;
-            let quoted = self.next()?;
-            Ok(LispExp::form(vec![LispExp::symbol("quote"), form_to_data(&quoted)]))
-        }
-        Token::BackQuote => /* Form[backquote, next()] */,
-        Token::Comma     => /* Form[unquote, next()] */,
-        Token::CommaAt   => /* Form[unquote-splicing, next()] */,
-        Token::Void => Err(ParserError::VoidExp),
-        _ => unreachable!(...),    // Dot, RParen, RSquared, RBracket
-    }
+enum Kind<T> {
+    List { items: Vec<LispExp<T>>, tail: Tail<T>, opened: Option<(u32, u32)> },
+    Vector(Vec<LispExp<T>>),
+    Map { items: HashMap<String, LispExp<T>>, key: Option<String> },
+    Prefix(&'static str),     // quote, backquote, unquote, unquote-splicing
 }
+struct ReadFrame<T> { mode: Mode, kind: Kind<T> }   // Mode: Code, Data, Template
 ```
 ]
 
-L'ultimo ramo raccoglie i token che non possono cominciare un'espressione: un
-`.` fuori dalla coda di una lista, o una chiusura subito dopo un prefisso come
-in `'(a ')` #rapporto("LET-2").
+Il ciclo di `read_next` fa una cosa per giro:
+
+- se c'è un valore pronto e la pila è vuota, è l'espressione letta e
+  `read_next` la restituisce; se la pila non è vuota, il valore va al frame in
+  cima: un elemento in più di una lista o di un vettore, il valore della
+  chiave in attesa di una mappa, la coda dopo il punto di una lista puntata.
+  Un prefisso si chiude subito: diventa `(quote valore)` e cede il posto;
+- un atomo (simbolo, stringa, numero) diventa il valore pronto;
+- un'apertura o un prefisso spinge un frame nuovo, se la pila non ha già 256
+  frame (`TooDeep` altrimenti);
+- una chiusura toglie il frame in cima e lo trasforma nel suo valore. Le
+  chiusure sbilanciate le ferma prima il lexer, che tiene le aperture in
+  `parens_stack` (`UnbalancedRParen` e simili); una chiusura che trova in cima
+  un prefisso, come in `'(a ')`, è `UnexpectedToken`.
+
+Il modo del frame decide che cosa diventa una lista. In modo `Code` è una
+`Form`; in modo `Data` una catena di `Cons`. Un frame figlio eredita il modo
+dal padre, tranne in tre casi: sotto `quote` in codice si passa a `Data`, sotto
+`backquote` a `Template`, sotto `unquote` e `unquote-splicing` si torna a
+`Code`. Dentro `Data` non si esce più. Il lettore produce quindi direttamente i
+dati citati, senza una conversione successiva.
+
+Un token che non può cominciare un'espressione dà `UnexpectedToken`: un `.`
+fuori dalla coda di una lista, o una chiusura subito dopo un prefisso come in
+`'(a ')`.
 
 === Liste, vettori e mappe
 
-#estratto("parser.rs")[
-```rust
-fn parse_list<T: LispContext>(&mut self) -> Result<LispExp<T>, ParserError> {
-    let mut list = vec![];
-    while self.current_token != Token::Void {
-        match self.current_token {
-            Token::RParen => { self.advance_token()?; return Ok(LispExp::form(list)); }
-            Token::Dot => {
-                if list.is_empty() { return Err(ParserError::UnexpectedDot); }
-                self.advance_token()?;
-                if self.current_token == Token::RParen || self.current_token == Token::Void {
-                    return Err(ParserError::UnexpectedDot);
-                }
-                let tail = self.next()?;
-                if self.current_token != Token::RParen {
-                    return Err(ParserError::MalformedDottedList);
-                }
-                self.advance_token()?;
-                return Ok(LispExp::improper_list(list, tail));
-            }
-            _ => list.push(self.next()?),
-        }
-    }
-    Err(ParserError::UnclosedList)
-}
-```
-]
+Un frame di lista tiene in `tail` lo stato della coda: `Proper` finché non
+arriva un punto, `Missing` subito dopo il punto, `Value` quando la coda è
+stata letta. Un punto è ammesso solo in una lista con almeno un elemento e
+senza un altro punto; dopo la coda deve venire la `)`, altrimenti la lista è
+`MalformedDottedList`. Alla chiusura una lista normale diventa una `Form` (o
+una catena di `Cons` in modo `Data`); una lista puntata `(a b . c)` diventa
+sempre una catena di `Cons` che termina in `c`, perché non è codice
+valutabile. Se il lettore registra le posizioni, alla chiusura di una `Form`
+annota nella `SourceMap` dove si apre e dove si chiude.
 
-Una lista normale diventa una `Form`; una lista puntata `(a b . c)` diventa
-direttamente una catena di `Cons` che termina in `c`, perché non è codice
-valutabile. `parse_vector` è lo stesso ciclo senza il punto. `parse_map`
-alterna due fasi: in quella della chiave accetta solo un simbolo o una stringa
-(`InvalidMapKey` altrimenti) e ne conserva il #emph[testo]; in quella del valore
-legge un'espressione qualsiasi, e una `}` al posto del valore è
+Un frame di vettore raccoglie gli elementi e basta. Un frame di mappa alterna
+due fasi: quando non ha una chiave in attesa accetta solo un simbolo o una
+stringa (`InvalidMapKey` altrimenti) e ne conserva il #emph[testo]; poi legge
+un'espressione qualsiasi come valore, e una `}` al posto del valore è
 `MapKeyMissingValue`. Due chiavi uguali tengono l'ultimo valore.
 
 === Un esempio completo
 
-La figura segue la lettura di `'(a [1 2] "s")`: in alto la sequenza dei token
-che il lexer produce, in basso l'albero delle chiamate del parser e ciò che
-ciascuna restituisce.
+La tabella segue la lettura di `'(a [1 2] "s")`: per ogni token, che cosa
+succede e la pila dei frame dopo il passo, dal fondo alla cima.
 
-#canvas(height: 7.1cm)[
-  #let tok(i, t) = node(0.8cm + i * 1.55cm, 0.4cm, 1.45cm, 0.55cm, t, size: 7.2pt, fill: paper)
-  #tok(0, [`Quote`])
-  #tok(1, [`LParen`])
-  #tok(2, [`Symbol`])
-  #tok(3, [`LSquared`])
-  #tok(4, [`Num 1`])
-  #tok(5, [`Num 2`])
-  #tok(6, [`RSquared`])
-  #tok(7, [`String`])
-  #tok(8, [`RParen`])
-  #tok(9, [`Void`])
+#ref-table(
+  columns: (2.2cm, 1fr, 4.6cm),
+  header: ([Token], [Che cosa succede], [Pila dopo il passo]),
+  [`Quote`], [Spinge un prefisso; la radice è in modo `Code`.], [`Prefix(quote)` Code],
+  [`LParen`], [Sotto `quote` il modo passa a `Data`: spinge una lista.], [… · `List` Data],
+  [`Symbol a`], [Valore pronto, consegnato alla lista.], [… · `List[a]`],
+  [`LSquared`], [Spinge un vettore, in modo `Data` come il padre.], [… · `List[a]` · `Vector`],
+  [`Num 1`, `Num 2`], [Due valori, consegnati al vettore.], [… · `Vector[1, 2]`],
+  [`RSquared`], [Toglie il vettore; `[1 2]` va alla lista.], [… · `List[a, [1 2]]`],
+  [`String`], [`"s"` va alla lista.], [… · `List[a, [1 2], "s"]`],
+  [`RParen`], [Toglie la lista: in modo `Data` diventa la catena di `Cons` `(a [1 2] "s")`. Il prefisso la riceve e si chiude in `Form[quote, ●]`, perché il prefisso è in modo `Code`.], [vuota: `read_next` restituisce la forma],
+)
 
-  #node(2.6cm, 1.6cm, 4.2cm, 0.65cm, [`next()` su `Quote`])
-  #node(2.7cm, 2.8cm, 4.8cm, 0.65cm, [`next()` su `LParen` → `parse_list`])
-  #carrow((2.6cm, 1.93cm), (2.6cm, 2.47cm))
-  #node(1.5cm, 4.1cm, 2.6cm, 0.65cm, [`next()`: `a`])
-  #node(5.0cm, 4.1cm, 3.6cm, 0.65cm, [`next()` → `parse_vector`])
-  #node(8.8cm, 4.1cm, 2.6cm, 0.65cm, [`next()`: `"s"`])
-  #carrow((2.0cm, 3.13cm), (1.6cm, 3.77cm))
-  #carrow((3.1cm, 3.13cm), (4.6cm, 3.77cm))
-  #carrow((4.5cm, 2.95cm), (8.4cm, 3.77cm))
-  #node(4.0cm, 5.3cm, 1.6cm, 0.6cm, [`1`])
-  #node(6.0cm, 5.3cm, 1.6cm, 0.6cm, [`2`])
-  #carrow((4.6cm, 4.43cm), (4.1cm, 5.0cm))
-  #carrow((5.4cm, 4.43cm), (5.9cm, 5.0cm))
-  #note(6.9cm, 4.75cm)[`RSquared`: restituisce `Vector[1, 2]`]
-  #note(10.3cm, 2.55cm)[`RParen`: `parse_list` restituisce\ `Form[a, Vector[1, 2], "s"]`]
-
-  #node(13.6cm, 1.6cm, 4.6cm, 1.2cm, [risultato del `Quote`: `Form[quote, ●]`,\ con ● la catena di dati `(a [1 2] "s")`], fill: paper)
-  #carrow((4.7cm, 1.6cm), (11.3cm, 1.6cm), label: [`form_to_data`], dy: -7pt)
-  #note(0.2cm, 6.0cm)[In alto i token, nell'ordine in cui il lexer li emette. Ogni chiamata a `next()` consuma il proprio token con `advance_token` e lascia in `current_token`\ il primo token che non le appartiene: è così che `parse_list` vede la `RParen` dopo che `parse_vector` ha consumato la `RSquared`.]
-]
+Il token `Void` della fine non viene letto: dopo la `RParen` la pila è vuota e
+il valore pronto è il risultato. Resta in `current_token` per la chiamata
+successiva, che restituirà `VoidExp`.
 
 === Gli errori del lettore
 
@@ -964,8 +965,9 @@ ciascuna restituisce.
   [`UnclosedList`, `UnclosedVector`, `UnclosedMap`], [Il testo finisce prima della chiusura (in uno stato in cui il lexer lo può dire, vedi #rapporto("LET-1")).],
   [`UnclosedString`], [Il testo finisce dentro una stringa.],
   [`NumberParseError(testo)`], [Il testo di un numero ha un valore fuori scala per un `f64` (`1e309`), o un punto di troppo (`1.2.3`, `1e2.3`). Il lettore salta il resto del numero fino al delimitatore successivo, e la lettura riprende da lì.],
-  [`UnexpectedDot`], [Un punto all'inizio di una lista `( . a)` o subito prima della chiusura `(a . )`.],
-  [`MalformedDottedList`], [Più di un elemento dopo il punto: `(a . b c)`.],
+  [`UnexpectedToken(testo)`], [Un token fuori posto: un punto all'inizio di una lista `( . a)` o subito prima della chiusura `(a . )` dà `UnexpectedToken(".")`; una chiusura subito dopo un prefisso, `'(a ')`, dà `UnexpectedToken(")")`.],
+  [`MalformedDottedList`], [Più di un elemento dopo il punto: `(a . b c)`, `(a . b . c)`.],
+  [`TooDeep`], [Più di 256 contenitori o prefissi aperti insieme (`MAX_READ_DEPTH`).],
   [`InvalidMapKey`, `MapKeyMissingValue`], [Una chiave che non è un simbolo o una stringa; una chiave senza valore.],
   [`VoidExp`], [Il testo è finito: non è un errore vero, è il modo in cui chi legge in un ciclo capisce di aver letto tutto.],
 )
@@ -973,8 +975,9 @@ ciascuna restituisce.
 #caution[
   I prefissi `'` e #raw("`") sono trasformati dal lettore. Una virgola dentro
   una forma #emph[citata] (`',x`) è già un dato quando l'espansore del
-  backquote la vede, e non viene espansa. Il commento in `defcommand`
-  (`core/lisp/commands.lisp`) mostra come aggirare il problema.
+  backquote la vede, e non viene espansa. Nel repository di rsedit, il
+  commento in `defcommand` (`core/lisp/commands.lisp`) mostra come aggirare
+  il problema.
 ]
 
 === Leggere dati e riscriverli
@@ -1114,7 +1117,7 @@ usare (@come-lega):
   columns: (4.6cm, 1fr),
   header: ([Metodo], [Che cosa fa]),
   [`set_variable(n, v)`], [Lega `n` nell'ambiente #emph[su cui è chiamato], anche se un anello esterno ha già un legame con lo stesso nome: il nuovo legame lo nasconde.],
-  [`update_variable(n, v)`], [Cerca il legame più vicino e lo sostituisce, restituendo `true`; se nessun anello lo ha, non fa nulla e restituisce `false`. È ricorsivo lungo la catena: controlla con un lock di lettura se l'anello contiene il nome, poi prende il lock di scrittura per sostituirlo.],
+  [`update_variable(n, v)`], [Cerca il legame più vicino e lo sostituisce, restituendo `true`; se nessun anello lo ha, non fa nulla e restituisce `false`. È un ciclo lungo la catena, come la ricerca: prende il lock di scrittura di un anello, sostituisce il valore se c'è il nome, e lo rilascia prima di passare al genitore. Il valore precedente viene liberato dopo aver rilasciato il lock.],
   [`set_root_variable(n, v)`], [Risale fino alla radice e lega lì.],
 )
 
@@ -1125,7 +1128,7 @@ usare (@come-lega):
 #ref-table(
   columns: (auto, 1fr),
   header: ([Forma], [Dove scrive]),
-  [`setq`], [`update_variable`: aggiorna il legame esistente più vicino. Se non ne trova, crea il legame #emph[nell'ambiente corrente] (`set_variable`). Restituisce l'ultimo valore assegnato.],
+  [`setq`], [`update_variable`: aggiorna il legame esistente più vicino. Se non ne trova, crea il legame #emph[nella radice] (`set_root_variable`), come una variabile globale. Restituisce l'ultimo valore assegnato.],
   [`let`], [Valuta tutti i valori nell'ambiente esterno, poi li lega in un figlio nuovo.],
   [`let*`], [Lega uno alla volta nel figlio, così ogni valore vede i precedenti.],
   [`defvar`], [Lega nell'ambiente #emph[corrente] solo se la variabile non è visibile da lì. La docstring, se c'è, va sempre nelle proprietà del simbolo.],
@@ -1133,23 +1136,19 @@ usare (@come-lega):
   [`defun`, `defmacro`], [Legano nell'ambiente corrente, nello spazio delle funzioni o delle macro.],
   [`dolist`, `dotimes`], [Creano un figlio con la variabile del ciclo e la aggiornano a ogni giro.],
   [parametri di una chiamata], [`bind_lambda_args` lega con `set_variable` nell'ambiente nuovo della chiamata.],
-  [primitive come `add-to-list`], [Scrivono con `set_variable` nell'ambiente che ricevono, cioè quello del chiamante.],
+  [`add-to-list`, `append-to-list`, `remove-from-list`], [`update_variable`: aggiornano il legame visibile più vicino, nell'anello che lo possiede. La variabile deve già esistere e contenere una lista, altrimenti è un errore.],
 )
 
-Poiché tutte queste forme scrivono nell'ambiente #emph[in cui sono valutate],
-ciò che accade dentro il corpo di una funzione resta locale alla chiamata:
+`setq` e le primitive sulle liste aggiornano quindi il legame dove si trova,
+anche se è in un anello esterno, e un `setq` su un nome mai legato crea una
+variabile globale. Le altre forme scrivono nell'ambiente #emph[in cui sono
+valutate], e ciò che fanno dentro il corpo di una funzione resta locale alla
+chiamata: `defun`, `defvar` e `defmacro` eseguiti dentro una funzione
+definiscono nomi visibili solo durante quella chiamata.
 
-- `(setq nuova 1)` su una variabile mai dichiarata crea un legame nell'ambiente
-  della chiamata, che sparisce al ritorno #rapporto("INT-3");
-- `defun`, `defvar` e `defmacro` eseguiti dentro una funzione definiscono
-  nomi visibili solo durante quella chiamata;
-- `(add-to-list 'lista x)` chiamato in una funzione lega una nuova lista
-  nell'ambiente della chiamata #rapporto("INT-15").
-
-Per modificare lo stato globale da una funzione, la variabile deve esistere già
-nella radice: `setq` la trova risalendo la catena e la aggiorna lì. È così che
-funzionano i moduli in `core/lisp/`: dichiarano le variabili a livello di file,
-dove l'ambiente corrente è la radice.
+Per definire funzioni e variabili globali, `defun` e `defvar` vanno quindi
+valutati a livello di file, dove l'ambiente corrente è la radice. È così che
+funzionano, nel repository di rsedit, i moduli in `core/lisp/`.
 
 == Lo scope è lessicale <scope>
 
@@ -1312,8 +1311,14 @@ quindi apre un nuovo frame Rust. La tabella elenca tutte le posizioni di coda.
 #key[
   Una ricorsione in coda non consuma stack: una funzione che si richiama in
   coda 200 000 volte termina normalmente. Una ricorsione #emph[non] in coda
-  consuma uno o più frame Rust per livello, e nessun contatore la limita: il
-  carburante limita il numero di passi, non la profondità #rapporto("INT-2").
+  consuma uno o più frame Rust per livello, e la limita lo stack, non il
+  carburante: il passo più esterno di un thread annota la propria posizione
+  sullo stack nativo e il budget di `LispContext::eval_stack_budget`, e un
+  passo annidato che partirebbe oltre quel budget fallisce con
+  `EvalDepthExceeded` invece di esaurire lo stack. Il budget predefinito è
+  512 KiB in release e 1,5 MiB in debug, dove un livello costa circa 40 KB
+  invece di 2; un thread creato da `spawn` riceve uno stack pari al budget più
+  2 MiB.
   `catch`, `condition-case` (sulla forma protetta) e `unwind-protect` valutano
   il corpo dentro il proprio frame, perché devono esserci quando l'errore
   risale, e quindi non sono trasparenti alla chiamata in coda.
@@ -1331,6 +1336,7 @@ fn eval_step<T: LispContext>(exp: &LispExp<T>, env: Arc<Env<T>>, ctx: &T)
     -> Result<EvalStep<T>, EvalError<T>>
 {
     let permitted = take_yield_permission();       // lo prende e lo azzera
+    let _depth = EvalDepthGuard::enter(ctx)?;      // il controllo dello stack
     let step = eval_step_permitted(exp, env, ctx, permitted);
     // una chiamata in coda continua la stessa istruzione: il permesso passa
     if permitted && matches!(step, Ok(EvalStep::TailCall(..))) {
@@ -1418,7 +1424,7 @@ come chiamata in coda, la colonna `yield` se il corpo può sospendersi.
   [`defvar`, `defconst`], [`(defvar NOME [VALORE [DOC]])`; restituisce il simbolo.], [no], [---],
   [`defun`], [`(defun NOME PARAMETRI [DOC] CORPO...)`.], [---], [---],
   [`lambda`], [Crea una chiusura sull'ambiente corrente; non registra docstring.], [---], [---],
-  [`defmacro`], [Come `defun`, nello spazio delle macro; nessuna docstring.], [---], [---],
+  [`defmacro`], [Come `defun`, docstring compresa, nello spazio delle macro.], [---], [---],
   [`catch`], [`(catch TAG CORPO...)`: intercetta i `throw` con lo stesso tag.], [no], [no],
   [`condition-case`], [`(condition-case VAR FORMA GESTORE...)`: intercetta gli errori.], [nel gestore], [no],
   [`unwind-protect`], [`(unwind-protect FORMA PULIZIA...)`: le pulizie girano sempre.], [no], [no],
@@ -1522,10 +1528,12 @@ creano un ambiente figlio con la variabile del ciclo, e per ogni elemento (o
 ogni intero da 0 a N−1) aggiornano la variabile con `update_variable` e valutano
 le forme del corpo con `eval`. La forma `RISULTATO`, se c'è, è valutata alla
 fine nell'ambiente del ciclo, dove la variabile vale ancora l'ultimo elemento
-(per `dolist`) o N−1. Il conteggio di `dotimes` è troncato a intero; una lista
-di `dolist` che non è una lista è `WrongArgumentType`. Il ciclo di questi due
-costrutti è scritto in Rust e consuma carburante solo attraverso le forme del
-corpo #rapporto("INT-5"); nessuna delle loro forme può sospendersi.
+(per `dolist`) o N−1 (0 se il ciclo non gira). Il conteggio di `dotimes` è
+troncato a intero; una lista di `dolist` che non è una lista è
+`WrongArgumentType`. Il ciclo di questi due costrutti è scritto in Rust e
+addebita un'unità di carburante per iterazione, prima di aggiornare la
+variabile, anche con il corpo vuoto: un `(dotimes (i 1e12))` si ferma quando
+il budget finisce. Nessuna delle loro forme può sospendersi.
 
 === Legami: `setq`, `let`, `let*`, `defvar`, `defconst`
 
@@ -1587,7 +1595,8 @@ Un `&optional` fuori da `Required`, o un secondo `&rest`, è
 
 `defun` considera docstring il terzo argomento solo se è una stringa #emph[e]
 dopo di esso ci sono altre forme: `(defun f () "ciao")` è una funzione che
-restituisce `"ciao"`. `lambda` e `defmacro` non registrano docstring.
+restituisce `"ciao"`. `defmacro` segue la stessa regola; `lambda` non
+registra docstring.
 
 == Chiamate di funzione e macro <chiamate>
 
@@ -1733,41 +1742,47 @@ L'espansione avviene a ogni valutazione: non c'è una cache. Poiché è una
 chiamata in coda, eredita il permesso di sospendersi della posizione in cui
 compare la chiamata alla macro. Non esiste `gensym`: una macro che introduce
 variabili temporanee usa nomi che il codice dell'utente non userà
-(`save-match-data--saved` in `core/lisp/commands.lisp` ne è un esempio).
+(`save-match-data--saved` in `core/lisp/commands.lisp`, nel repository di
+rsedit, ne è un esempio).
 
 === Il backquote
 
-`eval_backquote` percorre il modello e costruisce un dato:
+`eval_backquote` percorre il modello e costruisce un dato. Non è ricorsivo:
+tiene una pila di compiti e una pila dei valori già costruiti, così un modello
+profondo non consuma lo stack:
 
 #estratto("eval.rs")[
 ```rust
-match exp {
-    LispExp::Form(list) => {
-        if is_tagged(list, "unquote") { return eval(&list[1], env, ctx); }   // ,X
-        let mut result = Vec::new();
-        for item in list.iter() {
-            if item is Form(inner) && is_tagged(inner, "unquote-splicing") {  // ,@X
-                let spliced = eval(&inner[1], env.clone(), ctx)?;
-                // Cons o Form: gli elementi; nil: niente; altro: errore
-                result.extend(elements of spliced);
-                continue;
-            }
-            result.push(eval_backquote(item, env.clone(), ctx)?);            // ricorsione
-        }
-        Ok(LispExp::proper_list(result))
-    }
-    LispExp::Vector(vec) => /* ogni elemento con eval_backquote, poi un vettore */,
-    _ => Ok(exp.clone()),             // atomi, Cons, mappe: invariati
+enum Task<'a, T: LispContext> {
+    Visit(&'a LispExp<T>, usize),     // un pezzo del modello, al suo livello
+    ListItem(&'a LispExp<T>, usize),  // un elemento di lista: può essere ,@
+    Splice(&'a LispExp<T>),           // valuta ,@X e ne aggiunge gli elementi
+    FinishList(usize),                // da qui in poi i valori sono una lista
+    FinishCons(usize),                // ... una lista puntata
+    FinishVector(usize),
+    FinishMap(Vec<String>),
 }
 ```
 ]
+
+Ogni `Visit` porta il #emph[livello] del backquote, che parte da 1. Un
+`(backquote X)` annidato visita `X` al livello successivo, un `(unquote X)` o
+un `(unquote-splicing X)` al precedente; solo al livello 1 `,X` viene valutato
+e `,@X` inserisce gli elementi della lista che produce (una `Cons` propria,
+una `Form` o `nil`; altrimenti `WrongArgumentType`). Una virgola di un livello
+più interno resta nel risultato come `(unquote X)`, pronta per l'espansione
+successiva. Un `,@` fuori da una lista, anche dentro un vettore o come
+valore di una mappa, è un errore. I `Finish…` ricordano
+quanti valori c'erano sulla pila quando il contenitore è cominciato, e alla
+fine prendono ciò che è stato aggiunto dopo: così un `,@` può aggiungere un
+numero qualunque di elementi.
 
 #canvas(height: 3.4cm)[
   #node(5.2cm, 0.5cm, 9.6cm, 0.65cm, [modello #raw("`(a ,x ,@ys (b ,x))") con `x = 1` e `ys = (2 3)`], fill: paper)
   #node(1.1cm, 1.9cm, 1.4cm, 0.6cm, [`a`])
   #node(3.3cm, 1.9cm, 2.0cm, 0.6cm, [`,x` → `1`])
   #node(6.0cm, 1.9cm, 2.6cm, 0.6cm, [`,@ys` → `2`, `3`])
-  #node(9.6cm, 1.9cm, 3.6cm, 0.6cm, [`(b ,x)` → ricorsione → `(b 1)`])
+  #node(9.6cm, 1.9cm, 3.6cm, 0.6cm, [`(b ,x)` → visita annidata → `(b 1)`])
   #carrow((2.0cm, 0.85cm), (1.2cm, 1.6cm))
   #carrow((3.6cm, 0.85cm), (3.3cm, 1.6cm))
   #carrow((5.4cm, 0.85cm), (6.0cm, 1.6cm))
@@ -1777,10 +1792,12 @@ match exp {
   #note(0.2cm, 2.6cm)[il risultato è una lista di dati costruita con `proper_list`; `,@` aggiunge gli #emph[elementi] della lista, `,` un solo valore]
 ]
 
-Un atomo, una `Cons` e una mappa sono restituiti come sono. Una lista puntata
-scritta nel modello è già una `Cons`, e quindi le sue virgole non vengono
-espanse; lo stesso vale per i valori di una mappa e per un backquote annidato
-#rapporto("INT-11").
+Un atomo è restituito com'è. Una lista puntata del modello è visitata cella
+per cella: il `car` è un elemento di lista e il `cdr` la coda, quindi
+#raw("`(a ,@xs . ,b)") espande sia `,@xs` sia la coda `,b`. Vettori e mappe sono
+visitati elemento per elemento; i valori di una mappa sono espansi in ordine di
+chiave, e le chiavi restano testo. Le virgole vengono valutate da sinistra a
+destra.
 
 === Chiamare da Rust: `call_callable`
 
@@ -2172,7 +2189,7 @@ Ne discende la tabella delle posizioni, verificata eseguendo l'interprete:
   [ramo di `if`, ultima forma di `and`/`or`, espansione di una macro (chiamate in coda)], [sospende],
   [argomento di una chiamata, condizione, valore di un `let`], [`YieldNotAllowed`],
   [`dolist`, `dotimes`, `prog1`, `prog2`], [`YieldNotAllowed`],
-  [`catch`, `unwind-protect`, `condition-case`], [`YieldNotAllowed`, che è un errore come gli altri: un gestore `error` di `condition-case` lo intercetta #rapporto("INT-10")],
+  [`catch`, `unwind-protect`, `condition-case`], [`YieldNotAllowed`. Un gestore `error` di `condition-case` non lo intercetta: l'errore attraversa la forma protetta e arriva a chi ha chiamato `resume`],
   [chiusura chiamata con `funcall`, `mapc`, `mapcar`, `sort` (`call_callable`)], [`YieldNotAllowed`],
   [fuori da una fiber], [`YieldNotAllowed`],
 )
@@ -2367,13 +2384,17 @@ quota: il lavoro normale ne usa una frazione minima.
   columns: (1fr, 1fr),
   header: ([Chi addebita], [Quanto]),
   [`eval_step_permitted`], [un'unità all'ingresso di ogni passo, prima di sapere che cosa farà],
-  [`expect_list` (primitive di base che scorrono liste)], [un'unità per elemento: `length`, `mapcar`, `member` su una lista enorme si fermano in tempo],
+  [`dolist`, `dotimes`], [un'unità per iterazione, anche con il corpo vuoto],
+  [primitive di base che scorrono liste], [un'unità per cella, pagata quando la cella viene raggiunta: `expect_list` (e quindi `mapcar` e le altre che copiano la lista), `length`, `nth`, `elt`, `last`, `nthcdr`, `member`, `memq`, `assoc`, `assq` camminano sulle celle e si fermano in tempo su una lista enorme],
+  [`add-to-list`, `append-to-list`, `remove-from-list`], [un'unità per cella e per confronto, tutte pagate prima di cambiare la variabile: un budget che finisce la lascia com'era],
+  [`make-string`], [un'unità per carattere, prima di allocare],
+  [mappe, vettori, JSON, `read` e `prin1-to-string`], [in proporzione agli elementi o alla lunghezza del testo],
   [primitive dell'editor], [alcune addebitano ciò che scorrono (testo, percorsi, candidati di completamento)],
 )
 
-Ciò che gira in Rust senza passare da questi punti non paga: il ciclo di
-`dotimes` con un corpo vuoto, l'allocazione di `make-string`, il lavoro interno
-di una primitiva #rapporto("INT-5").
+Ciò che gira in Rust senza passare da questi punti non paga: il lavoro interno
+di molte primitive sulle stringhe (`concat`, `substring`, `format`) e il
+confronto profondo di `equal`, che costa come un passo qualunque (RISP-18).
 
 Qualche conto, per farsi un'idea delle unità: `(+ 1 (* 2 3))` costa 5 unità
 (la forma esterna, `1`, la forma interna, `2`, `3`); un giro di
@@ -2514,29 +2535,45 @@ esistono proprio per `spawn`.
 
 #canvas(height: 2.6cm)[
   #node(2.3cm, 0.8cm, 4.2cm, 0.9cm, [`Env::new_root()`\ con tabella proprietà])
-  #node(7.3cm, 0.8cm, 4.2cm, 0.9cm, [`setup_base_env`\ 86 primitive])
+  #node(7.3cm, 0.8cm, 4.2cm, 0.9cm, [`setup_base_env`\ le primitive di base])
   #node(12.6cm, 0.8cm, 5.0cm, 0.9cm, [script di verifica: aritmetica,\ fiber che si ferma e riparte])
   #carrow((4.4cm, 0.8cm), (5.2cm, 0.8cm))
   #carrow((9.4cm, 0.8cm), (10.1cm, 0.8cm))
-  #note(0.4cm, 1.65cm)[se lo script non produce `vm-status-healthy`, `bootstrap_vm` restituisce un errore: un interprete rotto\ si scopre all'avvio, non al primo tasto. L'host aggiunge poi le proprie primitive alla stessa radice.]
+  #note(0.4cm, 1.65cm)[se lo script non dà i quattro valori attesi, `bootstrap_vm` restituisce un errore: un interprete rotto\ si scopre all'avvio, non al primo tasto. L'host aggiunge poi le proprie primitive alla stessa radice.]
 ]
 
-Lo script calcola `(- (+ 5 5) 2)` e fa partire una fiber `(fiber (yield 100) 200)`,
-che al primo `resume` deve restituire 100: una fiber che non si fermasse
-darebbe 200, una che non partisse darebbe `nil`. Il risultato atteso è il
-simbolo `vm-status-healthy`; altrimenti `bootstrap_vm` scrive il risultato nella
-diagnostica e restituisce `UncorrectFunctionDefinition`. Lo script usa `setq`
-nella radice, quindi le tre variabili che usa restano globali #rapporto("INT-19").
+Lo script, dentro un `let*`, calcola `(- (+ 5 5) 2)` e fa partire una fiber
+`(fiber (yield 100) 200)`, che al primo `resume` deve restituire 100 e al
+secondo 200, finendo: una fiber che non si fermasse darebbe 200 subito, una che
+non partisse darebbe `nil`. Restituisce la lista dei quattro valori, e il Rust
+li confronta con `8`, `100`, `200` e `t` (`fiber-done-p`). Al primo che non
+coincide `bootstrap_vm` scrive nella diagnostica quale controllo è fallito, con
+il valore ottenuto e quello atteso, e restituisce lo stesso messaggio come
+`RuntimeMessage`; anche un errore di lettura dello script diventa un
+`RuntimeMessage`. I valori dello script sono locali al `let*` e la fiber di
+prova arriva alla fine: l'ambiente restituito non contiene nessun legame della
+verifica.
 
-== Cosa l'interprete esporta
+== Cosa l'interprete esporta <esporta>
 
-`lisp/mod.rs` rende pubblici, all'interno del crate: `eval`, `resume_frames`,
-`Parser`, `form_to_data`, `write_readable`, `Unreadable`, `parse_json`, `write_json`, `JsonError`, `Env`, `VARIABLE_DOCUMENTATION`, `LispExp`, `Lambda`,
-`Frame`, `LispPrimitive`, `EvalError`, `LispContext`, `FuelMeter`, `FuelScope`,
-`DEFAULT_FUEL`, `set_remaining`, `bootstrap_vm`, `setup_base_env`,
-`call_callable`, `lisp_display`, `exact_arity`, `some_arguments` (e `measure`
-nei test). Il crate `rsedit_core` riesporta verso l'esterno soltanto `Env`,
-`LispContext`, `Parser` ed `eval`.
+`lib.rs` è la superficie pubblica del crate `risp`:
+
+#ref-table(
+  columns: (auto, 1fr),
+  header: ([Area], [Nomi]),
+  [valutazione], [`eval`, `resume_frames`, `call_callable`, `bootstrap_vm`, `setup_base_env`],
+  [valori e ambienti], [`LispExp`, `Lambda`, `Frame`, `FiberStatus`, `LispPrimitive`, `LispNative`, `Env`, `VARIABLE_DOCUMENTATION`],
+  [errori], [`EvalError`, `ParserError`],
+  [lettura e stampa], [`Parser`, `form_to_data`, `SourceMap`, `Location`, `write_readable`, `Unreadable`, `lisp_display`],
+  [JSON], [`parse_json`, `write_json`, `JsonError`],
+  [host], [`LispContext`, `exact_arity`, `some_arguments`],
+  [carburante], [`FuelMeter`, `FuelScope`, `DEFAULT_FUEL`, `set_remaining`, `measure`; `measure` non è più riservato ai test: esegue un corpo con un budget di misura e restituisce le unità spese],
+  [documentazione], [`BASE_FUNCTION_INDEX`, il testo del manuale delle primitive di base (`man/risp-base-index.txt`), che l'host può copiare nella propria documentazione],
+)
+
+Il resto, compresi `ConsCell`, `SharedAtom`, `SharedFiber` e le funzioni di
+`utils.rs` come `data_to_form`, resta interno al crate. Chi incorpora Risp
+dipende da questo crate; l'editor rsedit è uno di questi host.
 
 // ===========================================================================
 = Le primitive di base <primitive-base>
@@ -2600,13 +2637,17 @@ Le funzioni di aiuto leggono gli argomenti in modo uniforme:
 - `expect_number` ed `expect_string` restituiscono il valore o
   `WrongArgumentType` con il nome del tipo atteso;
 - `expect_list` accetta una lista o `nil`, ne copia gli elementi in un vettore
-  e #emph[addebita un'unità di carburante per elemento] (`charge`);
+  e #emph[addebita un'unità di carburante per cella] (`charge`), pagata quando
+  la cella viene raggiunta: un budget che finisce ferma la visita lì;
 - `expect_list_or_vector` fa lo stesso e accetta anche un vettore: la usano
   `mapcar`, `mapc` e `string-join`;
 - `call_callable` chiama una lambda, una primitiva o un simbolo (@chiamate);
 - `find_member` e `find_assoc` sono il cuore di `member`/`memq` e di
-  `assoc`/`assq`: scorrono la lista con `expect_list` e confrontano con
-  `PartialEq`, cioè con `equal` #rapporto("INT-16");
+  `assoc`/`assq`: camminano sulle celle senza copiare la lista, con un'unità
+  di carburante per cella, e ricevono il confronto. `member` e `assoc`
+  confrontano con `PartialEq`, cioè con `equal`; `memq` e `assq` con `eq`;
+- `charged_nth` e `charged_contains` fanno lo stesso per l'accesso per indice
+  e per la ricerca in un vettore di elementi già raccolto;
 - `compare_chain` controlla una relazione su ogni coppia adiacente di numeri:
   `(< 1 2 3)` è vero se `1 < 2` e `2 < 3`.
 
@@ -2627,8 +2668,8 @@ Le funzioni di aiuto leggono gli argomenti in modo uniforme:
   [`make-map`, `map-elt`, `map-insert`, `map-delete`], [Una chiave è una stringa o un simbolo, che vale per il suo nome, come nel lettore. `map-insert` e `map-delete` restituiscono una copia; l'argomento non cambia.],
   [`map-keys`, `map-values`, `map-pairs`, `map-do`, `map-apply`], [Ordine delle chiavi, stringhe comprese; un'unità di carburante per voce. Le chiavi arrivano come stringhe.],
   [`substring`], [Indici in caratteri, negativi contati dalla fine.],
-  [`format`], [`%s`/`%S` (come `lisp_display`), `%d` (tronca a intero), `%f`, `%%`; meno argomenti del necessario è un errore. Riconosce anche le sequenze `\n`, `\t`, `\r` scritte nella stringa di formato e rifiuta le altre #rapporto("INT-12").],
-  [`make-string`], [`(make-string N "x")` ripete il #emph[primo carattere] della stringa N volte.],
+  [`format`], [`%s`/`%S` (come `lisp_display`), `%d` (tronca a intero), `%f`, `%%`; meno argomenti del necessario è un errore. Le barre rovesciate della stringa di formato sono copiate così come sono: gli escape li ha già decodificati il lettore.],
+  [`make-string`], [`(make-string N "x")` ripete il #emph[primo carattere] della stringa N volte. Paga un'unità per carattere prima di allocare.],
   [`string-to-number`], [0 per un testo non numerico; usa `f64::from_str`.],
   [`split-string`], [Senza separatori divide sugli spazi bianchi e scarta i pezzi vuoti; con una stringa vuota divide in caratteri; altrimenti divide sulle occorrenze letterali della stringa data (`"::"` è un solo separatore di due caratteri, non due separatori).],
   [`string-join`], [Accetta una lista o un vettore, come `mapcar`; un separatore assente o `nil` è la stringa vuota. Le stringhe vuote restano, così unire con un separatore ciò che `split-string` ha diviso a quel separatore ridà la stringa di partenza. Un'unità di carburante per elemento (`expect_list_or_vector`). La lunghezza del risultato è calcolata prima di copiare, con aritmetica controllata, e riservata in una volta con `try_reserve_exact`: un separatore ripetuto oltre la memoria è un `RuntimeMessage`, come in `make-string`, e non un abort.],
@@ -2641,7 +2682,7 @@ Le funzioni di aiuto leggono gli argomenti in modo uniforme:
   [`boundp`, `symbol-value`], [Guardano lo spazio delle variabili dall'ambiente del chiamante.],
   [`function-arglist`], [La lista dei parametri come stringhe, con `&optional` e `&rest`.],
   [`put`, `get`], [La tabella delle proprietà nella radice (@proprieta).],
-  [`add-to-list`, `append-to-list`, `remove-from-list`], [Ricevono il #emph[simbolo] della lista, calcolano una nuova lista e la legano con `set_variable` nell'ambiente del chiamante.],
+  [`add-to-list`, `append-to-list`, `remove-from-list`], [Ricevono il #emph[simbolo] della lista, calcolano una nuova lista e aggiornano con `update_variable` il legame visibile più vicino (@come-lega). Celle e confronti sono pagati prima di cambiare la variabile.],
 )
 
 == Ricetta: aggiungere una primitiva di base
@@ -2660,7 +2701,7 @@ Le funzioni di aiuto leggono gli argomenti in modo uniforme:
 + Se allochi in base a un numero ricevuto dall'utente, limita il numero.
 + Per un errore con un nome proprio, restituisci `EvalError::Signal`.
 + Registra con `into.function(nome, puntatore, DOC)` nella `install` del modulo
-  e aggiungi i test in `lisp/tests/`.
+  e aggiungi i test in `tests/`.
 
 // ===========================================================================
 = Differenze da Emacs Lisp <differenze>
@@ -2674,12 +2715,9 @@ codice da Emacs deve conoscerle.
   columns: (3.3cm, 1fr, 1fr),
   header: ([Argomento], [rsedit], [Emacs Lisp]),
   [Scope], [Lessicale per tutte le variabili, anche quelle di `defvar`.], [Dinamico per le variabili speciali (`defvar`), lessicale altrove.],
-  [`setq` su un nome nuovo dentro una funzione], [Crea un legame locale alla chiamata.], [Crea una variabile globale.],
   [`defun`/`defvar` dentro una funzione], [Locali alla chiamata.], [Globali.],
-  [`if` con più forme «altrimenti»], [Valuta solo la prima.], [Le valuta tutte, come un `progn`.],
   [Valore di `while`], [L'ultima forma eseguita dal corpo.], [Sempre `nil`.],
   [`dolist` con risultato], [La variabile vale ancora l'ultimo elemento.], [La variabile vale `nil`.],
-  [Backquote annidato], [Un solo livello.], [Livelli annidati gestiti.],
   [Numeri], [Solo `f64`, niente interi separati; notazione esponenziale.], [Interi e virgola mobile distinti; notazione esponenziale.],
   [Divisione], [`(/ 1 3)` vale `0.333...`.], [Tra interi è intera: `(/ 1 3)` vale `0`.],
   [`%`], [Come `mod`: il segno segue il divisore.], [Resto: il segno segue il dividendo.],
@@ -2689,9 +2727,9 @@ codice da Emacs deve conoscerle.
   [`format` con `%S`], [Come `%s`: `(format "%S" "a")` vale `"a"`.], [Stampa leggibile: le virgolette restano.],
   [`eval-string`], [Valuta solo la prima espressione.], [(non esiste; si usa `read` + `eval`)],
   [`(sort seq pred)`], [Conserva la sequenza originale.], [La forma tradizionale a due argomenti può modificare la sequenza.],
-  [`add-to-list`], [Accetta più elementi, nessun `APPEND`; scrive nell'ambiente del chiamante.], [Un elemento, poi `APPEND` e `COMPARE-FN`; aggiorna il simbolo globale.],
+  [`add-to-list`], [Accetta più elementi, nessun `APPEND`; aggiorna il legame visibile più vicino, anche lessicale, e vuole una variabile che contenga già una lista.], [Un elemento, poi `APPEND` e `COMPARE-FN`; aggiorna il valore globale del simbolo.],
   [Espressioni regolari], [Sintassi del crate `regex` di Rust (`(...)`), senza lookaround.], [Sintassi Emacs (`\(...\)`).],
-  [Macro], [Niente `gensym`, niente docstring; espanse a ogni valutazione.], [`gensym`, docstring, espansione memorizzata dal compilatore.],
+  [Macro], [Niente `gensym`; la docstring resta nella `Lambda` della macro, ma `function-doc` cerca solo fra le funzioni; espanse a ogni valutazione.], [`gensym`, docstring, espansione memorizzata dal compilatore.],
   [`yield`, `fiber`, `spawn`, atomi], [Presenti (@fiber, @thread).], [Assenti.],
   [`read`], [Solo da una stringa, che deve contenere un solo valore.], [Anche da buffer e marcatori; ignora ciò che segue il primo valore.],
   [JSON], [`false` e `null` sono i simboli `false` e `null`; `nil`, le liste e gli altri simboli non si scrivono; le chiavi escono ordinate.], [`:false` e `:null` per difetto, scelti con `:false-object` e `:null-object`; `nil` si scrive come `{}`; liste associative e plist diventano oggetti.],
@@ -2738,7 +2776,8 @@ dall'host non bastino.
 
 == I test
 
-I test stanno in `lisp/tests/` e girano con il contesto `()`.
+I test stanno in `tests/` e girano con il contesto `()`; `tests/perf/` contiene
+le misure di tempo, carburante e allocazioni, separate dai test ordinari.
 
 #ref-table(
   columns: (1fr, 1fr),
@@ -2752,7 +2791,12 @@ I test stanno in `lisp/tests/` e girano con il contesto `()`.
   [`thread_tests.rs`], [`spawn`, atomi, carburante per thread],
   [`backtrace_tests.rs`], [il protocollo dei frame],
   [`lisp_core_compliance_tests.rs`], [comportamenti allineati a Emacs Lisp],
-  [`parser_tests.rs`, `lexer_tests.rs`], [lettura e token],
+  [`parser_tests.rs`, `lexer_tests.rs`, `reader_tests.rs`], [lettura e token; regressioni del lettore],
+  [`source_map_tests.rs`], [posizioni registrate nella `SourceMap`],
+  [`stack_safety_tests.rs`, `eval_depth_tests.rs`], [strutture profonde in un processo figlio con stack piccolo; limite di profondità della valutazione],
+  [`cons_drop_tests.rs`, `container_drop_tests.rs`, `drop_reentry_tests.rs`], [distruzione iterativa di liste e contenitori, rientri durante il `Drop`],
+  [`equality_tests.rs`, `printing_tests.rs`, `syntax_conversion.rs`], [`equal` ed `eq`, stampa, conversioni fra sintassi e dati],
+  [`function_aliases.rs`], [simboli che nominano funzioni, alias e cicli di alias],
   [`base_env_tests.rs`, `documentation_tests.rs`, `symbol_tests.rs`], [primitive di base, docstring, proprietà],
   [`json_tests.rs`], [JSON in lettura e scrittura, posizioni degli errori, rifiuti, annidamento, carburante; la misura su 1 MB è un test ignorato da lanciare a parte],
   [`read_print_tests.rs`], [`read`, `prin1-to-string`, giro completo per ogni tipo, rifiuti, profondità],
@@ -2789,8 +2833,8 @@ controlla le sezioni che descrivono la parte modificata:
 - nuovo metodo di `LispContext` → @contratto;
 - nuovo stato per thread → @thread;
 - comportamento allineato o reso diverso da Emacs → @differenze;
-- difetto corretto → aggiorna la descrizione e togli il rimando al rapporto,
-  poi togli la scheda da `rapporto-problemi.typ`.
+- difetto corretto → aggiorna la descrizione e togli il rimando, poi
+  aggiorna la scheda in `doc/todo.txt` come dice la sua Appendice B.
 
 Gli estratti di codice vanno riletti quando cambia la funzione da cui vengono:
 sono semplificati, ma ogni riga deve corrispondere a una riga del sorgente.

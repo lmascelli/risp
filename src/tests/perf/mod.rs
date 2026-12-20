@@ -174,6 +174,7 @@ mod suite {
             ("perf-long-copy", LispExp::string("x".repeat(64))),
             ("perf-words", strings(&words)),
             ("perf-csv", LispExp::string(fields.join(","))),
+            ("perf-accented", LispExp::string("é".repeat(64))),
         ] {
             bench.env.set_variable(name.into(), value);
         }
@@ -207,6 +208,18 @@ mod suite {
                 "format with two %s",
                 bench.parse("(format \"%s-%s\" perf-a perf-b)"),
                 LispExp::string(format!("{}-{}", short("a"), short("b"))),
+            ),
+            (
+                "substring-ascii-64",
+                "substring of 32 of 64 ASCII characters",
+                bench.parse("(substring perf-long 16 48)"),
+                LispExp::string("x".repeat(32)),
+            ),
+            (
+                "substring-utf8-64",
+                "substring of 32 of 64 two-byte characters",
+                bench.parse("(substring perf-accented 16 48)"),
+                LispExp::string("é".repeat(32)),
             ),
         ]
     }

@@ -303,6 +303,154 @@ mod tests {
     }
 
     #[test]
+    fn collected_list_arguments_charge_each_cell_as_it_is_reached() {
+        // A budget that runs out stops the walk at the cell it cannot pay
+        // for: it is spent on the cells visited, and mapc calls nothing.
+        let list = || LispExp::proper_list((1..=3).map(|n| LispExp::number(n as f64)).collect());
+        let calls = [
+            ("append", [list(), LispExp::nil()]),
+            ("apply", [LispExp::symbol("list".into()), list()]),
+            ("mapcar", [LispExp::symbol("identity".into()), list()]),
+            ("mapc", [LispExp::symbol("tick!".into()), list()]),
+        ];
+        for (name, args) in calls {
+            for budget in 0..=4 {
+                let (env, ctx) = fuel_env(budget);
+                let _scope = ctx.fuel.begin();
+                let LispExp::Primitive { pointer, .. } = env.get_function(name).unwrap() else {
+                    panic!("{name} is not a primitive");
+                };
+                let result = pointer(&args, env, &ctx);
+                if budget >= 3 {
+                    assert_eq!(result, Ok(list()), "{name}: {budget}");
+                    assert_eq!(ctx.fuel.consume(budget - 3), Ok(()), "{name}: {budget}");
+                } else {
+                    assert_eq!(result, Err(EvalError::OutOfFuel), "{name}: {budget}");
+                    assert_eq!(ctx.ticks.load(Ordering::Relaxed), 0, "{name}: {budget}");
+                }
+                assert_eq!(ctx.fuel.consume(1), Err(Exhausted), "{name}: {budget}");
+            }
+        }
+    }
+
+    fn primitive(env: &Env<FuelCtx>, name: &str) -> LispPrimitive<FuelCtx> {
+        let Some(LispExp::Primitive { pointer, .. }) = env.get_function(name) else {
+            panic!("{name} is not a primitive");
+        };
+        pointer
+    }
+
+    #[test]
+    fn make_string_charges_each_character_before_allocating() {
+        for (count, budget) in [(4, 4), (4, 5), (5, 4), (0, 0), (1, 0)] {
+            let (env, ctx) = fuel_env(budget);
+            let _scope = ctx.fuel.begin();
+            let make_string = primitive(&env, "make-string");
+            let args = [LispExp::number(count as f64), LispExp::string("é".into())];
+            let result = make_string(&args, env, &ctx);
+            if budget >= count {
+                assert_eq!(result, Ok(LispExp::string("é".repeat(count as usize))));
+                assert_eq!(
+                    ctx.fuel.consume(budget - count),
+                    Ok(()),
+                    "{count}: {budget}"
+                );
+            } else {
+                // The refused charge spends nothing, and nothing was built.
+                assert_eq!(result, Err(EvalError::OutOfFuel), "{count}: {budget}");
+                assert_eq!(ctx.fuel.consume(budget), Ok(()), "{count}: {budget}");
+            }
+            assert_eq!(ctx.fuel.consume(1), Err(Exhausted), "{count}: {budget}");
+        }
+    }
+
+    #[test]
+    fn make_string_past_u32_costs_its_full_count() {
+        // u32::MAX units pay for u32::MAX characters and not one more: the
+        // count is not saturated into a charge the budget can pay.
+        let (env, ctx) = fuel_env(u32::MAX);
+        let _scope = ctx.fuel.begin();
+        let make_string = primitive(&env, "make-string");
+        let args = [
+            LispExp::number(u32::MAX as f64 + 1.0),
+            LispExp::string("x".into()),
+        ];
+        assert_eq!(make_string(&args, env, &ctx), Err(EvalError::OutOfFuel));
+    }
+
+    #[test]
+    fn list_walks_charge_each_cell_as_it_is_reached() {
+        let n = |n: u32| LispExp::number(n as f64);
+        let list = || LispExp::proper_list((1..=3).map(n).collect());
+        // (primitive, arguments, cells reached, result)
+        let walks = [
+            ("length", vec![list()], 3, n(3)),
+            ("nth", vec![n(1), list()], 2, n(2)),
+            ("nth", vec![n(9), list()], 3, LispExp::nil()),
+            ("elt", vec![list(), n(1)], 2, n(2)),
+            ("last", vec![list()], 5, LispExp::proper_list(vec![n(3)])),
+            (
+                "reverse",
+                vec![list()],
+                3,
+                LispExp::proper_list(vec![n(3), n(2), n(1)]),
+            ),
+        ];
+        for (name, args, cost, expected) in walks {
+            for budget in 0..=cost + 1 {
+                let (env, ctx) = fuel_env(budget);
+                let _scope = ctx.fuel.begin();
+                let result = primitive(&env, name)(&args, env, &ctx);
+                if budget >= cost {
+                    assert_eq!(result, Ok(expected.clone()), "{name}: {budget}");
+                    assert_eq!(ctx.fuel.consume(budget - cost), Ok(()), "{name}: {budget}");
+                } else {
+                    assert_eq!(result, Err(EvalError::OutOfFuel), "{name}: {budget}");
+                }
+                assert_eq!(ctx.fuel.consume(1), Err(Exhausted), "{name}: {budget}");
+            }
+        }
+    }
+
+    #[test]
+    fn list_updates_are_paid_for_before_the_variable_changes() {
+        let n = |n: u32| LispExp::number(n as f64);
+        let list = |items: &[u32]| LispExp::proper_list(items.iter().copied().map(n).collect());
+        // Three cells, then one unit per comparison.
+        let updates = [
+            ("add-to-list", 4, 6, list(&[4, 1, 2, 3])),
+            ("add-to-list", 2, 5, list(&[1, 2, 3])),
+            ("append-to-list", 4, 6, list(&[1, 2, 3, 4])),
+            ("remove-from-list", 2, 6, list(&[1, 3])),
+        ];
+        for (name, item, cost, expected) in updates {
+            for budget in 0..=cost {
+                let (env, ctx) = fuel_env(budget);
+                env.set_variable("l".into(), list(&[1, 2, 3]));
+                let _scope = ctx.fuel.begin();
+                let args = [LispExp::symbol("l".into()), n(item)];
+                let result = primitive(&env, name)(&args, env.clone(), &ctx);
+                if budget >= cost {
+                    assert!(result.is_ok(), "{name}: {budget}");
+                    assert_eq!(
+                        env.get_variable("l"),
+                        Some(expected.clone()),
+                        "{name}: {budget}"
+                    );
+                } else {
+                    assert_eq!(result, Err(EvalError::OutOfFuel), "{name}: {budget}");
+                    assert_eq!(
+                        env.get_variable("l"),
+                        Some(list(&[1, 2, 3])),
+                        "{name}: {budget}"
+                    );
+                }
+                assert_eq!(ctx.fuel.consume(1), Err(Exhausted), "{name}: {budget}");
+            }
+        }
+    }
+
+    #[test]
     fn unwind_protect_does_not_refill_normal_evaluation() {
         let (env, ctx) = fuel_env(50);
         let _scope = ctx.fuel.begin();

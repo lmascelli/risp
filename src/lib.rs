@@ -25,8 +25,8 @@
 //! Register native functions with [`Env::set_function`] and [`LispExp::primitive`];
 //! [`LispPrimitive`] includes a complete example. Use [`call_callable`] to invoke
 //! callbacks from Rust with already evaluated arguments. [`bootstrap_vm`] also
-//! runs a diagnostic script and leaves its bindings in the returned environment;
-//! the example above initializes an environment without that script.
+//! runs a diagnostic script, whose bindings stay local to it; the example above
+//! initializes an environment without that script.
 //!
 //! The default context does not meter execution. To bound charged work, connect
 //! [`FuelMeter::consume`] to [`LispContext::consume_fuel`], keep a

@@ -31,6 +31,7 @@ mod parser_tests;
 mod perf;
 mod printing_tests;
 mod read_print_tests;
+mod reader_tests;
 mod source_map_tests;
 mod stack_safety_tests;
 mod symbol_tests;

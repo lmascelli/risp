@@ -19,7 +19,7 @@ const ADD_TO_LIST_DOC: &str = "(add-to-list LIST-VAR &rest ELEMENTS): Prepend ea
 fn primitive_add_to_list<T: LispContext>(
     args: &[LispExp<T>],
     env: Arc<Env<T>>,
-    _ctx: &T,
+    ctx: &T,
 ) -> Result<LispExp<T>, EvalError<T>> {
     if args.len() < 2 {
         Err(EvalError::WrongNumberOfArguments {
@@ -29,14 +29,20 @@ fn primitive_add_to_list<T: LispContext>(
     } else {
         if let LispExp::Symbol(list_name) = &args[0] {
             if let Some(list) = env.get_variable(&list_name).filter(is_list_value) {
-                let existing: Vec<LispExp<T>> = list.iter().collect();
-                let mut new_list = existing.clone();
-                for i in 1..args.len() {
-                    if !new_list.contains(&args[i]) {
-                        new_list.insert(0, args[i].clone());
+                // Every cell and every comparison is paid for before the
+                // variable changes: a budget that runs out leaves it as it was.
+                let mut new_list = expect_list(&list, ctx)?;
+                let mut added = Vec::new();
+                for item in &args[1..] {
+                    if !charged_contains(&added, item, ctx)?
+                        && !charged_contains(&new_list, item, ctx)?
+                    {
+                        added.push(item.clone());
                     }
                 }
-                env.update_variable(list_name, LispExp::proper_list(new_list));
+                added.reverse();
+                added.append(&mut new_list);
+                env.update_variable(list_name, LispExp::proper_list(added));
                 Ok(args[0].clone())
             } else {
                 Err(EvalError::RuntimeMessage(format!(
@@ -67,7 +73,7 @@ const APPEND_TO_LIST_DOC: &str = "(append-to-list LIST-VAR &rest ELEMENTS): Like
 fn primitive_append_to_list<T: LispContext>(
     args: &[LispExp<T>],
     env: Arc<Env<T>>,
-    _ctx: &T,
+    ctx: &T,
 ) -> Result<LispExp<T>, EvalError<T>> {
     if args.len() < 2 {
         Err(EvalError::WrongNumberOfArguments {
@@ -77,11 +83,11 @@ fn primitive_append_to_list<T: LispContext>(
     } else {
         if let LispExp::Symbol(list_name) = &args[0] {
             if let Some(list) = env.get_variable(&list_name).filter(is_list_value) {
-                let existing: Vec<LispExp<T>> = list.iter().collect();
-                let mut new_list = existing.clone();
-                for i in 1..args.len() {
-                    if !new_list.contains(&args[i]) {
-                        new_list.push(args[i].clone());
+                // Paid for in full before the variable changes, as in add-to-list.
+                let mut new_list = expect_list(&list, ctx)?;
+                for item in &args[1..] {
+                    if !charged_contains(&new_list, item, ctx)? {
+                        new_list.push(item.clone());
                     }
                 }
                 env.update_variable(list_name, LispExp::proper_list(new_list));
@@ -113,7 +119,7 @@ const REMOVE_FROM_LIST_DOC: &str = "(remove-from-list LIST-VAR &rest ELEMENTS): 
 fn primitive_remove_from_list<T: LispContext>(
     args: &[LispExp<T>],
     env: Arc<Env<T>>,
-    _ctx: &T,
+    ctx: &T,
 ) -> Result<LispExp<T>, EvalError<T>> {
     if args.len() < 2 {
         Err(EvalError::WrongNumberOfArguments {
@@ -123,16 +129,10 @@ fn primitive_remove_from_list<T: LispContext>(
     } else {
         if let LispExp::Symbol(list_name) = &args[0] {
             if let Some(list) = env.get_variable(&list_name).filter(is_list_value) {
+                // Paid for in full before the variable changes, as in add-to-list.
                 let mut new_list = vec![];
-                for el in list.iter() {
-                    let mut el_found = false;
-                    for arg in &args[1..] {
-                        if &el == arg {
-                            el_found = true;
-                            break;
-                        }
-                    }
-                    if !el_found {
+                for el in expect_list(&list, ctx)? {
+                    if !charged_contains(&args[1..], &el, ctx)? {
                         new_list.push(el);
                     }
                 }
@@ -259,11 +259,7 @@ fn primitive_nth<T: LispContext>(
         }
     }
 
-    let n = n as usize;
-    let mut walked = 0usize;
-    let found = args[1].iter().inspect(|_| walked += 1).nth(n);
-    charge(ctx, walked)?;
-    Ok(found.unwrap_or_else(LispExp::nil))
+    charged_nth(&args[1], n as usize, ctx)
 }
 
 const NTHCDR_DOC: &str = "(nthcdr N LIST): Return LIST with its first N elements \
@@ -329,12 +325,13 @@ fn primitive_last<T: LispContext>(
         return Ok(LispExp::nil());
     }
     // The cells are counted first, then the walk stops N from the end: two
-    // walks, charged per cell, and nothing copied.
+    // walks, each cell charged when it is reached, and nothing copied.
     let mut cells = 0usize;
     let mut cursor = &args[0];
     loop {
         match cursor {
             LispExp::Cons(cell) => {
+                charge(ctx, 1)?;
                 cells += 1;
                 cursor = &cell.cdr;
             }
@@ -347,17 +344,15 @@ fn primitive_last<T: LispContext>(
             }
         }
     }
-    charge(ctx, cells)?;
     let skip = cells.saturating_sub(n as usize);
-    let mut tail = args[0].clone();
+    let mut tail = &args[0];
     for _ in 0..skip {
-        if let LispExp::Cons(cell) = &tail {
-            let next = cell.cdr.clone();
-            tail = next;
+        if let LispExp::Cons(cell) = tail {
+            charge(ctx, 1)?;
+            tail = &cell.cdr;
         }
     }
-    charge(ctx, skip)?;
-    Ok(tail)
+    Ok(tail.clone())
 }
 
 const LENGTH_DOC: &str = "(length SEQUENCE): Return the number of elements in \
@@ -374,7 +369,18 @@ fn primitive_length<T: LispContext>(
 ) -> Result<LispExp<T>, EvalError<T>> {
     exact_arity(args, 1)?;
     let len = match &args[0] {
-        LispExp::Cons(_) => args[0].iter().count(),
+        LispExp::Cons(_) => {
+            // A list is charged cell by cell during the count; the other
+            // sequences, below, once their length is known.
+            let mut cells = 0usize;
+            let mut tail = &args[0];
+            while let LispExp::Cons(cell) = tail {
+                charge(ctx, 1)?;
+                cells += 1;
+                tail = &cell.cdr;
+            }
+            return Ok(LispExp::number(cells as f64));
+        }
         LispExp::Vector(v) => v.len(),
         LispExp::String(s) => s.chars().count(),
         other if other.is_nil() => 0,
@@ -428,8 +434,7 @@ fn primitive_reverse<T: LispContext>(
     exact_arity(args, 1)?;
     match &args[0] {
         LispExp::Cons(_) => {
-            let mut v: Vec<LispExp<T>> = args[0].iter().collect();
-            charge(ctx, v.len())?;
+            let mut v = expect_list(&args[0], ctx)?;
             v.reverse();
             Ok(LispExp::proper_list(v))
         }
@@ -607,12 +612,7 @@ fn primitive_elt<T: LispContext>(
     }
     let n = n as usize;
     match &args[0] {
-        LispExp::Cons(_) => {
-            let mut walked = 0usize;
-            let found = args[0].iter().inspect(|_| walked += 1).nth(n);
-            charge(ctx, walked)?;
-            Ok(found.unwrap_or_else(LispExp::nil))
-        }
+        LispExp::Cons(_) => charged_nth(&args[0], n, ctx),
         LispExp::Vector(v) => Ok(v.get(n).cloned().unwrap_or_else(LispExp::nil)),
         LispExp::String(s) => Ok(s
             .chars()

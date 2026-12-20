@@ -128,7 +128,7 @@ pub(super) fn run(report: &mut Report) {
 mod tests {
     use super::super::allocations::measure;
     use super::super::suite::Bench;
-    use crate::{LispExp, set_remaining};
+    use crate::{EvalError, LispExp, set_remaining};
     use std::hint::black_box;
 
     #[test]
@@ -170,6 +170,59 @@ mod tests {
                 measure(|| black_box(pointer(black_box(&args), bench.env.clone(), &bench.ctx)));
             assert!(value.is_ok(), "{name}");
             assert_eq!(counts.allocs + counts.reallocs, 0, "{name}: {counts:?}");
+        }
+    }
+
+    #[test]
+    fn a_list_the_budget_cannot_pay_for_is_not_collected() {
+        let bench = Bench::new();
+        let long = LispExp::proper_list((0..100_000).map(|n| LispExp::number(n as f64)).collect());
+        let args = [LispExp::symbol("list".into()), long];
+        let Some(LispExp::Primitive { pointer, .. }) = bench.env.get_function("apply") else {
+            panic!("apply is not a primitive");
+        };
+        set_remaining(10);
+        let (value, counts) =
+            measure(|| black_box(pointer(black_box(&args), bench.env.clone(), &bench.ctx)));
+        set_remaining(u32::MAX);
+        assert_eq!(value, Err(EvalError::OutOfFuel));
+        // The ten cells paid for take under a kilobyte; the whole list,
+        // collected before charging, requested megabytes.
+        assert!(counts.requested_bytes < 64 * 1024, "{counts:?}");
+    }
+
+    #[test]
+    fn make_string_refused_by_the_budget_allocates_nothing() {
+        let bench = Bench::new();
+        let args = [LispExp::number(1e9), LispExp::string("x".into())];
+        let Some(LispExp::Primitive { pointer, .. }) = bench.env.get_function("make-string") else {
+            panic!("make-string is not a primitive");
+        };
+        set_remaining(10);
+        let (value, counts) =
+            measure(|| black_box(pointer(black_box(&args), bench.env.clone(), &bench.ctx)));
+        set_remaining(u32::MAX);
+        assert_eq!(value, Err(EvalError::OutOfFuel));
+        assert_eq!(counts.allocs + counts.reallocs, 0, "{counts:?}");
+    }
+
+    #[test]
+    fn substring_allocates_only_its_result() {
+        let bench = Bench::new();
+        let Some(LispExp::Primitive { pointer, .. }) = bench.env.get_function("substring") else {
+            panic!("substring is not a primitive");
+        };
+        for text in ["x".repeat(64), "é".repeat(64)] {
+            let args = [
+                LispExp::string(text),
+                LispExp::number(16.0),
+                LispExp::number(48.0),
+            ];
+            let (value, counts) =
+                measure(|| black_box(pointer(black_box(&args), bench.env.clone(), &bench.ctx)));
+            assert!(value.is_ok());
+            // The String of the result and the Arc that holds it.
+            assert_eq!((counts.allocs, counts.reallocs), (2, 0), "{counts:?}");
         }
     }
 }

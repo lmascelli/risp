@@ -54,6 +54,26 @@ mod tests {
     }
 
     #[test]
+    fn bootstrap_leaves_no_binding_of_its_verification() {
+        let ctx = MockHostContext {
+            fuel_remaining: RwLock::new(5000),
+            logs: RwLock::new(vec![]),
+        };
+        let env = bootstrap_vm(&ctx).unwrap();
+        for name in [
+            "verify-math",
+            "verify-fiber",
+            "fiber-step",
+            "math",
+            "verify",
+            "first",
+            "second",
+        ] {
+            assert_eq!(env.get_variable(name), None, "{name}");
+        }
+    }
+
+    #[test]
     fn test_fuel_system_stops_infinite_loops() {
         let mut ctx = MockHostContext {
             fuel_remaining: 100.into(),

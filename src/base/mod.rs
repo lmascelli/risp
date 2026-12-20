@@ -134,9 +134,55 @@ fn expect_number<T: LispContext>(exp: &LispExp<T>) -> Result<f64, EvalError<T>> 
     }
 }
 
-/// Charge the host for `units` of work, saturating at `u32::MAX`.
-fn charge<T: LispContext>(ctx: &T, units: usize) -> Result<(), EvalError<T>> {
-    ctx.consume_fuel(u32::try_from(units).unwrap_or(u32::MAX))
+/// Charge the host for `units` of work.
+///
+/// A count past `u32::MAX` is paid in successive charges of at most
+/// `u32::MAX` units, so it never costs less than its full size.
+fn charge<T: LispContext>(ctx: &T, mut units: usize) -> Result<(), EvalError<T>> {
+    loop {
+        let part = units.min(u32::MAX as usize);
+        ctx.consume_fuel(part as u32)?;
+        units -= part;
+        if units == 0 {
+            return Ok(());
+        }
+    }
+}
+
+/// The element at index `n` of a list, or nil past its end, charging one
+/// fuel unit per cell when it is reached.
+fn charged_nth<T: LispContext>(
+    list: &LispExp<T>,
+    n: usize,
+    ctx: &T,
+) -> Result<LispExp<T>, EvalError<T>> {
+    let mut tail = list;
+    let mut index = 0usize;
+    while let LispExp::Cons(cell) = tail {
+        charge(ctx, 1)?;
+        if index == n {
+            return Ok(cell.car.clone());
+        }
+        index += 1;
+        tail = &cell.cdr;
+    }
+    Ok(LispExp::nil())
+}
+
+/// Whether `items` holds an element `equal` to `item`, charging one fuel unit
+/// per comparison. A comparison is one unit however deep the elements are.
+fn charged_contains<T: LispContext>(
+    items: &[LispExp<T>],
+    item: &LispExp<T>,
+    ctx: &T,
+) -> Result<bool, EvalError<T>> {
+    for candidate in items {
+        charge(ctx, 1)?;
+        if candidate == item {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Collect a list or vector argument, charging one fuel unit per element.
@@ -155,12 +201,19 @@ fn expect_list_or_vector<T: LispContext>(
 
 /// Collect a list argument into a vector, charging one fuel unit per element.
 ///
-/// Charges the proper prefix after collection; a dotted tail is ignored.
+/// Each cell is paid for when it is reached, before its element is copied, so
+/// a budget that runs out stops the walk there instead of after the whole list
+/// is collected. A dotted tail is ignored.
 fn expect_list<T: LispContext>(exp: &LispExp<T>, ctx: &T) -> Result<Vec<LispExp<T>>, EvalError<T>> {
     match exp {
         LispExp::Cons(_) => {
-            let items: Vec<LispExp<T>> = exp.iter().collect();
-            charge(ctx, items.len())?;
+            let mut items = Vec::new();
+            let mut tail = exp;
+            while let LispExp::Cons(cell) = tail {
+                charge(ctx, 1)?;
+                items.push(cell.car.clone());
+                tail = &cell.cdr;
+            }
             Ok(items)
         }
         other if other.is_nil() => Ok(vec![]),

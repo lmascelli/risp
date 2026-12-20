@@ -20,30 +20,6 @@ Per la progettazione: proposta sintetica senza patch o cambiamenti.
 PROMPT PER SCHEDA
 ================
 
-RISP-17 - Isolare e completare la verifica di bootstrap [APERTO]
-Correggi bootstrap_vm: niente verify-math/verify-fiber/fiber-step globali,
-completa la fiber di prova e descrivi i fallimenti. Usa binding locali
-espliciti: un Env figlio non isola setq di nomi nuovi. Mantieni la firma
-pubblica.
-
-RISP-18 - Addebitare le visite prima di materializzare liste [APERTO]
-In expect_list addebita fuel durante la visita, prima di accumulare l'intera
-lista. Copri esaurimento precoce e input invariato. Aggiorna solo le
-aspettative di contabilizzazione direttamente coinvolte; non rifare tutte le
-primitive.
-
-RISP-19 - Addebitare il lavoro di make-string prima dell'allocazione [PARZIALE]
-Completa il fuel di make-string prima di allocare/riempire, senza saturazioni
-che autorizzino lavoro illimitato oltre u32. Mantieni checked_mul,
-try_reserve_exact, UTF-8 e contratto dei conteggi. Non introdurre nuove quote
-pubbliche.
-
-RISP-20 - Recuperare le regressioni del lettore escluse dalla suite [APERTO]
-Ripara DOC-2: inventaria reader_tests.rs e registralo in src/tests/mod.rs.
-Aggiorna UnexpectedDot al contratto attuale. Mantieni le regressioni future
-collegate ai relativi task, senza indebolire asserzioni per far passare la
-suite.
-
 RISP-22 - Riallineare manuali e docstring al codice attuale [PARZIALE]
 Aggiorna README e le docstring atom/identita sulle API attuali di main, senza
 anticipare la facciata del branch. Elenca poi soltanto le sezioni obsolete di
@@ -52,6 +28,8 @@ funzionale.
 Aggiornamento: README, docstring e manuale base sono fatti. Resta da
 correggere, una per volta, le sezioni di architettura-interprete.typ elencate
 nell'esito della scheda.
+Aggiornamento (20/12/2026): sezioni elencate corrette; restano i rimandi
+a LET-1 nel lexer, la rilettura del resto e il PDF da rigenerare.
 
 RISP-24 - Decidere le regole di conversione numerica e substring [DECISIONE]
 Per INT-17 proponi una tabella breve dei contratti di string-to-number e
@@ -64,10 +42,12 @@ Native e valori trattenuti dall'host. Confronta due strategie di raccolta,
 durata delle closure e concorrenza. Coordina con il branch interfaccia, senza
 modificarlo.
 
-RISP-26 - Verificare profondita residua negli oggetti runtime [VERIFICA]
+RISP-26 - Verificare profondita residua negli oggetti runtime [PARZIALE]
 Verifica INT-4 residuo: distruzione di catene profonde acicliche di atom,
 ambienti e closure. Usa subprocess protetti, separa stack overflow da
 cicli/leak e non modificare il modello di memoria prima di una riproduzione.
+Aggiornamento: riproduzioni e matrice nell'Esito; resta la correzione,
+dopo la decisione sul Drop di Env proposta li.
 
 RISP-27 - Definire quote e indipendenza fra VM [PARZIALE]
 Progetta quote e budget per istanza senza implementare la facciata: distingui
@@ -104,6 +84,8 @@ separati, senza PERF_BLESS su B. Riporta anche regressioni, non solo
 allocazioni risparmiate.
 Aggiornamento: le copie di expect_string sono tolte; il prossimo hotspot
 e substring, che costruisce un Vec<char> completo.
+Aggiornamento: substring non costruisce piu il Vec<char>; i costi rimasti
+nei cicli del valutatore toccano API (RI-3, RI-5).
 
 RISP-33 - Contenere la crescita dell’interner dei simboli [COORDINARE]
 Analizza obarray/intern in src/lispexp.rs: proponi interner globale con sweep
@@ -204,16 +186,16 @@ RISP-13 [P2; RISOLTO] Espandere code puntate e mappe nel backquote
 RISP-14 [P2; RISOLTO] Contare i livelli di backquote e unquote
 RISP-15 [P2; RISOLTO] Rifiutare argomenti in eccesso dove la firma e fissa
 RISP-16 [P2; RISOLTO] Non ignorare forme aggiuntive nel ramo else di if
-RISP-17 [P2; APERTO] Isolare e completare la verifica di bootstrap
-RISP-18 [P1; APERTO] Addebitare le visite prima di materializzare liste
-RISP-19 [P1; PARZIALE] Addebitare il lavoro di make-string prima dell'allocazione
-RISP-20 [P2; APERTO] Recuperare le regressioni del lettore escluse dalla suite
+RISP-17 [P2; RISOLTO] Isolare e completare la verifica di bootstrap
+RISP-18 [P1; RISOLTO] Addebitare le visite prima di materializzare liste
+RISP-19 [P1; RISOLTO] Addebitare il lavoro di make-string prima dell'allocazione
+RISP-20 [P2; RISOLTO] Recuperare le regressioni del lettore escluse dalla suite
 RISP-21 [P2; RISOLTO] Rendere affidabili gating dei test e lint
 RISP-22 [P2; PARZIALE] Riallineare manuali e docstring al codice attuale
 RISP-23 [P2; RISOLTO] Aggiungere CI ripetibile senza benchmark fragili
 RISP-24 [P2; DECISIONE] Decidere le regole di conversione numerica e substring
 RISP-25 [P1; COORDINARE] Progettare la raccolta dei cicli senza invalidare closure vive
-RISP-26 [P2; VERIFICA] Verificare profondita residua negli oggetti runtime
+RISP-26 [P2; PARZIALE] Verificare profondita residua negli oggetti runtime
 RISP-27 [P1; PARZIALE] Definire quote e indipendenza fra VM
 RISP-28 [P2; COORDINARE] Definire risultato e ciclo di vita di spawn
 RISP-29 [P2; COORDINARE] Uniformare errori e diagnostica pubblica
@@ -867,7 +849,7 @@ il contratto.
 
 RISP-17 - Isolare e completare la verifica di bootstrap
 ------------------------------------------------------------------------------
-Stato: APERTO | Priorita: P2 | Impatto: basso
+Stato: RISOLTO | Priorita: P2 | Impatto: basso
 Riferimenti precedenti: INT-19; parte di INT-20
 Dipendenze: nessuna
 
@@ -890,7 +872,29 @@ Criteri di completamento
 L'ambiente restituito non contiene i tre nomi; la verifica esercita
 sospensione e completamento; errori di verifica hanno un messaggio pertinente.
 
-PROMPT BREVE
+Esito
+stato: risolto
+commit applicato: "bootstrap verification binds nothing and finishes its
+  fiber" (hash da annotare dopo l'applicazione). Lo script di verifica
+  lega i suoi valori in un let*: l'ambiente restituito non contiene piu
+  verify-math, verify-fiber e fiber-step, ne altri nomi dello script.
+  La fiber di prova e ripresa due volte, fino al 200 finale, e
+  fiber-done-p deve dare t. Un controllo fallito da RuntimeMessage col
+  nome del controllo, il valore ottenuto e quello atteso, e lo stesso
+  testo va in log_diagnostic; prima era UncorrectFunctionDefinition. La
+  firma pubblica non cambia; la docstring e lib.rs lo descrivono.
+verifiche eseguite (20/12/2026, Rust 1.99.0): passi della CI in locale,
+  tutti con esito 0: cargo test debug e release 553 + 3 + 2, 7 ignorati;
+  con perf-alloc 559 + 3 + 2; controlli del fuel 16 PASS; conti del fuel
+  e delle allocazioni invariati; clippy 37 e 80 avvisi, uno in meno;
+  rustfmt 111. Il nuovo test bootstrap_leaves_no_binding_of_its_verification
+  fallisce col codice vecchio. I test esistenti del bootstrap passano,
+  anche quello con 100 unita di fuel.
+parti rinviate: nessuna. Il ramo di fallimento della verifica non ha un
+  test: l'ambiente nasce dentro bootstrap_vm e non si puo guastare da
+  fuori senza cambiare la firma.
+
+PROMPT BREVE (NON PIU DA ESEGUIRE)
 Correggi bootstrap_vm: niente verify-math/verify-fiber/fiber-step globali,
 completa la fiber di prova e descrivi i fallimenti. Usa binding locali
 espliciti: un Env figlio non isola setq di nomi nuovi. Mantieni la firma
@@ -899,7 +903,7 @@ pubblica.
 
 RISP-18 - Addebitare le visite prima di materializzare liste
 ------------------------------------------------------------------------------
-Stato: APERTO | Priorita: P1 | Impatto: basso
+Stato: RISOLTO | Priorita: P1 | Impatto: basso
 Riferimenti precedenti: INT-13/15, contabilizzazione delle risorse
 Dipendenze: nessuna
 
@@ -924,16 +928,58 @@ Un fuel minimo interrompe una visita lunga prima della materializzazione
 completa. L'input non viene modificato al fallimento e il costo per elemento e
 esplicito.
 
-PROMPT BREVE
+Esito
+stato: risolto
+commit applicato: "list arguments are charged as they are walked" (hash
+  da annotare dopo l'applicazione). expect_list addebita un'unita per cella
+  quando la raggiunge, prima di copiarne l'elemento: un budget che finisce
+  ferma la visita li, speso sulle celle visitate. Prima copiava tutta la
+  lista e poi addebitava la lunghezza in una volta. I vettori restano
+  addebitati per intero prima della copia: la lunghezza e nota.
+  Poi "list walks and list updates are charged as they go" (hash da
+  annotare dopo l'applicazione): reverse passa da expect_list; length,
+  nth, elt e last addebitano ogni cella quando la raggiungono, con gli
+  stessi totali di prima; add-to-list, append-to-list e remove-from-list,
+  che non addebitavano nulla, pagano un'unita per cella e una per ogni
+  confronto con equal, e cambiano la variabile solo dopo aver pagato
+  tutto. add-to-list non sposta piu la lista a ogni elemento aggiunto.
+verifiche eseguite (20/12/2026, Rust 1.99.0): passi della CI in locale,
+  tutti con esito 0: check con -D warnings; cargo test debug e release
+  531 + 3 + 2; con perf-alloc 536 + 3 + 2; controlli del fuel 16 PASS;
+  conti del fuel e delle allocazioni identici a prima; clippy 40 e 83
+  avvisi come prima; rustfmt 111 differenze, le stesse. Il nuovo test
+  collected_list_arguments_charge_each_cell_as_it_is_reached (append,
+  apply, mapcar e mapc su 3 celle, budget da 0 a 4) fallisce col codice
+  vecchio: con budget 1 append lascia l'unita non spesa. Con perf-alloc,
+  a_list_the_budget_cannot_pay_for_is_not_collected: apply su 100000
+  celle con 10 unita chiedeva 8388480 byte (1 allocazione e 15
+  riallocazioni), ora 896 (1 e 2). Input invariato: le celle sono
+  immutabili e nessuna di queste primitive agisce prima della raccolta;
+  il test controlla che mapc non chiami la funzione.
+  Per il secondo commit, stessi passi con esito 0: test 535 + 3 + 2, con
+  perf-alloc 541 + 3 + 2, fuel 16 PASS, conti del fuel e delle
+  allocazioni invariati, rustfmt 111; clippy scende a 38 e 81 avvisi. I
+  test nuovi list_walks_charge_each_cell_as_it_is_reached e
+  list_updates_are_paid_for_before_the_variable_changes falliscono col
+  codice vecchio; il secondo controlla che un budget insufficiente lasci
+  la variabile invariata.
+parti rinviate: nessuna in questa scheda. Un confronto con equal costa
+  un'unita qualunque sia la profondita degli elementi, come in member e
+  assoc: renderlo proporzionale chiede un equal che addebita, da
+  progettare a parte.
+
+PROMPT BREVE (NON PIU DA ESEGUIRE)
 In expect_list addebita fuel durante la visita, prima di accumulare l'intera
 lista. Copri esaurimento precoce e input invariato. Aggiorna solo le
 aspettative di contabilizzazione direttamente coinvolte; non rifare tutte le
 primitive.
+Aggiornamento: expect_list addebita ogni cella prima di copiarla; restano
+reverse e add-to-list, append-to-list e remove-from-list, una per volta.
 
 
 RISP-19 - Addebitare il lavoro di make-string prima dell'allocazione
 ------------------------------------------------------------------------------
-Stato: PARZIALE | Priorita: P1 | Impatto: basso
+Stato: RISOLTO | Priorita: P1 | Impatto: basso
 Riferimenti precedenti: INT-13, fuel
 Dipendenze: nessuna
 
@@ -959,7 +1005,32 @@ limiti aritmetici restano corretti. Il contesto non metered resta
 esplicitamente privo di una quota, non viene dichiarato sicuro contro ogni
 esaurimento.
 
-PROMPT BREVE
+Esito
+stato: risolto
+commit applicato: "make-string is charged before it allocates" (hash da
+  annotare dopo l'applicazione). make-string addebita un'unita per
+  carattere prima di prenotare e riempire: un budget che non basta rifiuta
+  la richiesta senza allocare. charge non satura piu a u32::MAX: un
+  conteggio oltre u32 si paga in piu addebiti, quindi costa sempre tutto.
+  Una richiesta oltre isize::MAX byte e rifiutata prima dell'addebito,
+  come la rifiuterebbe la prenotazione. Restano checked_mul,
+  try_reserve_exact, UTF-8 e i conteggi zero o negativi. Un host senza
+  metering non ha quota: lo limita solo la prenotazione.
+verifiche eseguite (20/12/2026, Rust 1.99.0): passi della CI in locale,
+  tutti con esito 0: check con -D warnings; cargo test debug e release
+  533 + 3 + 2; con perf-alloc 539 + 3 + 2; controlli del fuel 16 PASS;
+  conti del fuel e delle allocazioni identici a prima; clippy 40 e 83
+  avvisi come prima; rustfmt 111 differenze, le stesse. Il nuovo test
+  make_string_charges_each_character_before_allocating fallisce col
+  codice vecchio, che non addebitava. Non ho eseguito sul codice vecchio
+  make_string_past_u32_costs_its_full_count: con u32::MAX unita avrebbe
+  allocato e riempito 4 GiB. Con perf-alloc,
+  make_string_refused_by_the_budget_allocates_nothing: (make-string 1e9)
+  con 10 unita da OutOfFuel e 0 allocazioni.
+parti rinviate: nessuna; le quote di memoria configurabili restano a
+  RISP-27.
+
+PROMPT BREVE (NON PIU DA ESEGUIRE)
 Completa il fuel di make-string prima di allocare/riempire, senza saturazioni
 che autorizzino lavoro illimitato oltre u32. Mantieni checked_mul,
 try_reserve_exact, UTF-8 e contratto dei conteggi. Non introdurre nuove quote
@@ -968,7 +1039,7 @@ pubbliche.
 
 RISP-20 - Recuperare le regressioni del lettore escluse dalla suite
 ------------------------------------------------------------------------------
-Stato: APERTO | Priorita: P2 | Impatto: basso
+Stato: RISOLTO | Priorita: P2 | Impatto: basso
 Riferimenti precedenti: DOC-2
 Dipendenze: nessuna
 
@@ -993,7 +1064,28 @@ I casi compilabili sulle funzioni correnti sono davvero enumerati da cargo
 test. Nessun test e perso silenziosamente; ogni caso rinviato punta a
 RISP-11/12 o a una decisione documentata.
 
-PROMPT BREVE
+Esito
+stato: risolto
+commit applicato: "the reader regressions run with the suite" (hash da
+  annotare dopo l'applicazione). src/tests/mod.rs dichiara reader_tests;
+  i suoi 17 test diventano 19: 17 attivi e 2 ignorati con una ragione.
+  I quattro punti fuori posto ([1 . 2], {a .}, ". a", '.) danno
+  UnexpectedToken("."), il contratto attuale, al posto della variante
+  UnexpectedDot che non esiste piu. Due aspettative restano scelte da
+  fare e sono separate dai casi attuali, senza cambiarle: #'car letto
+  come (quote car), rinviato da RISP-12 e LET-5, e ..5 come numero
+  malformato, che oggi e un simbolo come in Emacs, mentre 1.2.3 e 1..2
+  sono errori. #foo e ?a restano simboli in un test attivo.
+verifiche eseguite (20/12/2026, Rust 1.99.0): passi della CI in locale,
+  tutti con esito 0: cargo test debug e release 552 + 3 + 2, 7 ignorati
+  (5 prima); con perf-alloc 558 + 3 + 2; controlli del fuel 16 PASS;
+  conti del fuel e delle allocazioni invariati; clippy 38 e 81 avvisi,
+  invariato anche con i test nuovi compilati; rustfmt 111 differenze.
+  cargo test -- --list sul modulo: 19 voci.
+parti rinviate: le due scelte del lettore, #' e ..5; i test ignorati le
+  descrivono e tornano attivi togliendo #[ignore].
+
+PROMPT BREVE (NON PIU DA ESEGUIRE)
 Ripara DOC-2: inventaria reader_tests.rs e registralo in src/tests/mod.rs.
 Aggiorna UnexpectedDot al contratto attuale. Mantieni le regressioni future
 collegate ai relativi task, senza indebolire asserzioni per far passare la
@@ -1075,45 +1167,35 @@ restano separati dal commit documentale.
 Esito
 stato: parziale
 commit applicato: 8dee5f5, che riunisce i commit del passo 1 e di RI-1;
-  qui "doc: README, base index and docstrings follow main"
+  qui "doc: README, base index and docstrings follow main". Poi
+  (hash da annotare dopo l'applicazione), "the interpreter manual follows
+  main": le sezioni di doc/architettura-interprete.typ elencate qui prima.
 verifiche eseguite (19/12/2026, Rust 1.99.0): i nomi di (all-functions)
   coincidono con quelli del manuale base, 114; ogni nota di CURRENT BEHAVIOR
   provata con un programma; cargo test: 524 passati.
-parti rinviate: le sezioni di doc/architettura-interprete.typ elencate qui
-  sotto, da correggere una per volta (righe a 2935dd6).
-- Introduzione, "Comportamento e difetti", "Convenzioni" (27-90) e
-  "Mantenere aggiornato questo manuale" (2780-2795): percorsi core/src/lisp/
-  invece di src/; rimandi a rapporto-problemi.typ, che non c'e piu: le schede
-  sono in questo file, e l'Appendice A mappa i vecchi ID.
-- "I file e i livelli" (104) e "Il lettore" (715): il parser non e a
-  discesa ricorsiva, legge con una pila esplicita e MAX_READ_DEPTH = 256.
-- "eq, eql ed equal" (500): eq ha i rami per lambda, atomi, fiber e
-  primitive (INT-7); per una fiber (eq f f) vale t.
-- "Liberare una lista lunga" (579-582): anche le catene nei car si
-  liberano senza ricorsione (INT-4).
-- "Come lega ciascuna forma" (1140-1147): setq di un nome assente lega
-  nella radice (INT-3); add-to-list aggiorna il legame visibile piu vicino
-  (RISP-04).
-- "Il trampolino", riquadro (1312-1316): la ricorsione non in coda e
-  limitata da MAX_EVAL_DEPTH = 32 (INT-2).
-- "Cicli" (1524-1528) e "Dove si paga" (2370-2376): dolist e dotimes
-  addebitano un'unita per iterazione, anche con il corpo vuoto (INT-5).
-- "Il backquote" (1738-1783): estratto e testo descrivono la versione
-  ricorsiva a un livello; ora la visita e iterativa, espande code puntate e
-  valori delle mappe e conta i livelli (RISP-13, RISP-14).
-- "Dove si puo sospendere" (2175): YieldNotAllowed attraversa
-  condition-case, che non lo intercetta (INT-10).
-- "Cosa l'interprete esporta" (2531-2539): parla di lisp/mod.rs e di
-  rsedit_core; mancano ParserError, SourceMap, Location, FiberStatus,
-  LispNative e BASE_FUNCTION_INDEX, e measure non e piu solo dei test.
-- "Gli strumenti comuni" (2600-2610): find_member cammina sulle celle
-  (RISP-07), e con questa serie anche find_assoc; memq e assq confrontano
-  con eq (RISP-06).
-- "Semantiche da conoscere", riga di format (2630): format copia le barre
-  rovesciate cosi come sono (INT-12).
-- "Differenze da Emacs Lisp" (2666-2702): superate le righe su setq di un
-  nome nuovo (ora globale), if con piu forme else (ora tutte, come progn),
-  backquote annidato e add-to-list.
+verifiche eseguite (20/12/2026, Rust 1.99.0, typst 0.15.2 da PyPI): ogni
+  sezione riletta contro il sorgente attuale; le affermazioni di
+  comportamento provate con programmi in un test temporaneo, poi tolto:
+  errori del lettore per '(a '), ), (], [}, ( . a), (a . ), (a . b c),
+  {1 2}, {a}; `(a ,@xs . ,b), ``(a ,x ,,x), `,@xs, `[a ,@xs], mappe nel
+  backquote; yield dentro condition-case (YieldNotAllowed, non
+  intercettato); format con barre rovesciate; eq su atomo e fiber; setq
+  di un nome nuovo da una funzione (globale); defun e defvar in una
+  funzione (locali); add-to-list su un legame lessicale; if con piu forme
+  else; format %S; docstring di defmacro. Il manuale compila senza errori
+  ne avvisi; pagine modificate guardate una per una.
+corretto (20/12/2026): percorsi src/ e rimandi a doc/todo.txt e alla sua
+  Appendice A; confine di crate al posto di tests::layering_tests;
+  tabella dei file; lettore con pila di frame, modi Code/Data/Template,
+  MAX_READ_DEPTH e tabella degli errori; form_to_data e data_to_form
+  iterativi; eq e PartialEq; Drop iterativo e limite runtime (RISP-26);
+  update_variable, setq, add-to-list e "Come lega"; trampolino con il
+  budget di stack; cicli e "Dove si paga"; backquote iterativo; yield in
+  condition-case; bootstrap_vm; esportazioni; strumenti comuni e
+  semantiche (format, make-string, liste); differenze da Emacs; test.
+parti rinviate: i due rimandi a LET-1 nel lexer (fine dell'input), da
+  riverificare; il resto del manuale non e stato riletto riga per riga;
+  doc/architettura-interprete.pdf va rigenerato da chi lo pubblica.
 
 PROMPT BREVE
 Aggiorna README e le docstring atom/identita sulle API attuali di main, senza
@@ -1123,6 +1205,8 @@ funzionale.
 Aggiornamento: README, docstring e manuale base sono fatti. Resta da
 correggere, una per volta, le sezioni di architettura-interprete.typ elencate
 nell'esito della scheda.
+Aggiornamento (20/12/2026): sezioni elencate corrette; restano i rimandi
+a LET-1 nel lexer, la rilettura del resto e il PDF da rigenerare.
 
 
 RISP-23 - Aggiungere CI ripetibile senza benchmark fragili
@@ -1240,7 +1324,7 @@ modificarlo.
 
 RISP-26 - Verificare profondita residua negli oggetti runtime
 ------------------------------------------------------------------------------
-Stato: VERIFICA | Priorita: P2 | Impatto: alto
+Stato: PARZIALE | Priorita: P2 | Impatto: alto
 Riferimenti precedenti: INT-4, ambito residuo
 Dipendenze: nessuna
 
@@ -1266,10 +1350,52 @@ Esiste una matrice di percorsi coperti/non coperti e riproduzioni sicure.
 Nessun limite di stack o presunta regressione e affermato soltanto in base al
 comportamento delle cons.
 
+Esito
+stato: parziale
+commit applicato: (hash da annotare dopo l'applicazione), "deep runtime
+  chains are reproduced in protected children"; nessuna modifica al
+  modello di memoria, solo riproduzioni.
+verifiche eseguite (20/12/2026, Rust 1.99.0): quattro casi in
+  src/tests/stack_safety_tests.rs, ciascuno in un processo figlio con
+  thread da 2 MiB e timeout di 10 s, come le prove INT-4 gia presenti.
+  Ogni caso libera l'unico proprietario della catena e controlla con un
+  Weak che l'anello piu interno sia stato liberato, cosi un leak non si
+  confonde con un overflow. Matrice (profondita 1000, 2000, 5000, 10000,
+  20000, 50000, 100000; ok = liberata, KO = stack overflow nel drop):
+    caso                         debug          release
+    atom dentro atom             ok fino a 5000 ok fino a 50000
+    ambiente figlio di figlio    ok fino a 5000 ok fino a 50000
+    closure che tiene closure    ok fino a 2000 ok fino a 10000
+    programma: (dotimes ... (setq f (let ((g f)) (lambda () g))))
+      e poi (setq f nil)         ok fino a 2000 ok fino a 10000
+  A 100000 tutti i casi vanno in overflow in debug e in release. Con
+  std::mem::forget al posto del drop tutti e quattro passano anche a
+  100000: la costruzione e sicura, ricorre solo la distruzione. Nessun
+  leak osservato nei casi liberati (il Weak non si rialza). Il caso
+  programma mostra che basta codice Lisp ordinario, senza host. Native
+  non e coperto: una catena richiede closure Rust dell'host. I quattro
+  test sono #[ignore] con il motivo RISP-26 e falliscono oggi per
+  stack overflow (cargo test --lib e cargo test --release --lib, con
+  -- --ignored freed_without_recursion program_releasing: 4 falliti
+  su 4, "has overflowed its stack"); passeranno senza modifiche quando
+  la distruzione sara iterativa. Suite completa nella verifica finale
+  della serie.
+proposta (non applicata): estendere la lista di lavoro del drop
+  iterativo agli oggetti runtime. Quando Atom e Lambda sono l'ultimo
+  proprietario (Arc::into_inner), il loro contenuto va nella stessa coda
+  dei valori; un Drop per Env sposta in coda i valori di variabili,
+  funzioni e macro e il parent, se ne e l'ultimo proprietario. Punto da
+  decidere: un Drop su Env impedisce di destrutturarne i campi pubblici
+  per spostamento; e un cambiamento di API, anche se Env vive in Arc.
+parti rinviate: correzione della distruzione, dopo la decisione sul
+  Drop di Env
+
 PROMPT BREVE
 Verifica INT-4 residuo: distruzione di catene profonde acicliche di atom,
 ambienti e closure. Usa subprocess protetti, separa stack overflow da
 cicli/leak e non modificare il modello di memoria prima di una riproduzione.
+Aggiornamento: riproduzioni e matrice nell'Esito; resta la correzione,
+dopo la decisione sul Drop di Env proposta li.
 
 
 RISP-27 - Definire quote e indipendenza fra VM
@@ -1509,9 +1635,13 @@ commit applicato: 8dee5f5, che riunisce i commit del passo 1 e di RI-1;
   che riunisce "setq assigns a bound variable without allocating" e
   l'annotazione di 8dee5f5: setq prende il nome in prestito dalla forma e
   parte dal nil in cache, invece di copiare il nome e internare "nil" a
-  ogni chiamata. Poi "numeric comparisons check their arguments without
-  collecting them" (hash da annotare dopo l'applicazione): =, <, >, <= e
-  >= confrontano in un solo passaggio, senza il Vec dei numeri.
+  ogni chiamata. Poi 6c22149, che riunisce "numeric comparisons check
+  their arguments without collecting them" e l'annotazione di cdaeb9b:
+  =, <, >, <= e >= confrontano in un solo passaggio, senza il Vec dei
+  numeri. Poi "substring cuts by byte offsets" (hash da annotare dopo
+  l'applicazione): substring conta i caratteri senza copiarli in un
+  Vec<char> e taglia la stringa per byte, con un percorso diretto per
+  l'ASCII; alloca solo il risultato.
 verifiche eseguite (19/12/2026, Rust 1.99.0): A/B come in doc/performance.md,
   A benedetto e B no, quattro giri A, B, A, B. Tempi B/A: string-join 0.61,
   concat 0.94, string= 0.95; split-string e format restano nel rumore.
@@ -1540,8 +1670,24 @@ verifiche eseguite (19/12/2026, Rust 1.99.0): A/B come in doc/performance.md,
   conta 0 allocazioni, una col codice vecchio. CI in locale con esito 0: test
   530 + 3 + 2, con perf-alloc 534 + 3 + 2; clippy invariato; rustfmt torna
   alle 111 differenze preesistenti, perche il test di setq in cdaeb9b ne
-  aggiungeva una.
-parti rinviate: substring e gli altri hotspot, uno per volta. Nel ciclo
+  aggiungeva una. CI su GitHub con esito success, ogni passo compreso:
+  cdaeb9b (run 50601708697) e 6c22149 (run 50603448608).
+  Per substring (20/12/2026, Rust 1.99.0): due scenari nuovi nella suite,
+  32 di 64 caratteri ASCII e di 64 caratteri da due byte; A con gli
+  scenari e il codice vecchio, B col nuovo, otto giri alternati senza
+  PERF_BLESS. Mediane in ns per chiamata, A e B: ASCII 529 e 382 (0.72),
+  due byte 572 e 437 (0.76), con intervalli A e B separati. Allocazioni
+  per chiamata da 4 e 2 riallocazioni a 3 e nessuna. string=, che il
+  cambio non tocca, ha intervalli separati ma mediane 325 e 328 (1.01);
+  le altre righe restano nel rumore. Il test di equivalenza confronta
+  substring con l'algoritmo vecchio su 5 stringhe, anche con caratteri di
+  quattro byte, e circa 700 coppie di indici, frazionari, enormi e NaN
+  compresi; substring_allocates_only_its_result (perf-alloc) conta 2
+  allocazioni, contro 3 e 2 riallocazioni col codice vecchio. CI in
+  locale con esito 0: test 554 + 3 + 2, con perf-alloc 561 + 3 + 2, fuel
+  16 PASS e conti invariati, sei righe nuove di allocazioni; clippy 37 e
+  80; rustfmt 111.
+parti rinviate: gli altri hotspot, uno per volta. Nel ciclo
   inline, dopo setq: l'hash SipHash delle ricerche nell'ambiente fa il 17%
   delle istruzioni, ma cambiarlo tocca i campi pubblici di Env; resta il Vec
   degli argomenti di ogni chiamata: tenerli sullo stack allargherebbe i frame
@@ -1555,6 +1701,8 @@ separati, senza PERF_BLESS su B. Riporta anche regressioni, non solo
 allocazioni risparmiate.
 Aggiornamento: le copie di expect_string sono tolte; il prossimo hotspot
 e substring, che costruisce un Vec<char> completo.
+Aggiornamento: substring non costruisce piu il Vec<char>; i costi rimasti
+nei cicli del valutatore toccano API (RI-3, RI-5).
 
 
 RISP-33 - Contenere la crescita dell’interner dei simboli
