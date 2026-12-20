@@ -142,6 +142,75 @@ mod suite {
         }
     }
 
+    /// An association list of N entries `(KEY . I)`, the key made from I.
+    pub(super) fn alist(n: usize, key: impl Fn(usize) -> LispExp<Meter>) -> LispExp<Meter> {
+        LispExp::proper_list(
+            (0..n)
+                .map(|i| LispExp::cons(key(i), LispExp::number(i as f64)))
+                .collect(),
+        )
+    }
+
+    /// A workload of the string primitives: key, label, prepared call and the
+    /// value it must return.
+    pub(super) type StringWorkload = (&'static str, &'static str, LispExp<Meter>, LispExp<Meter>);
+
+    /// Bind the inputs of the string workloads in BENCH and return the calls.
+    ///
+    /// Shared by the timing and the allocation suites, so both measure the same
+    /// operations on the same arguments.
+    pub(super) fn string_workloads(bench: &Bench) -> Vec<StringWorkload> {
+        let short = |c: &str| c.repeat(16);
+        let words: Vec<String> = (0..64).map(|i| format!("word{i}")).collect();
+        let fields: Vec<String> = (0..128).map(|i| format!("f{i}")).collect();
+        let strings = |items: &[String]| {
+            LispExp::proper_list(items.iter().cloned().map(LispExp::string).collect())
+        };
+        for (name, value) in [
+            ("perf-a", LispExp::string(short("a"))),
+            ("perf-b", LispExp::string(short("b"))),
+            ("perf-c", LispExp::string(short("c"))),
+            ("perf-long", LispExp::string("x".repeat(64))),
+            ("perf-long-copy", LispExp::string("x".repeat(64))),
+            ("perf-words", strings(&words)),
+            ("perf-csv", LispExp::string(fields.join(","))),
+        ] {
+            bench.env.set_variable(name.into(), value);
+        }
+        vec![
+            (
+                "concat-3",
+                "concat of three 16-byte strings",
+                bench.parse("(concat perf-a perf-b perf-c)"),
+                LispExp::string(format!("{}{}{}", short("a"), short("b"), short("c"))),
+            ),
+            (
+                "string-equal-64",
+                "string= on equal 64-byte strings",
+                bench.parse("(string= perf-long perf-long-copy)"),
+                LispExp::t(),
+            ),
+            (
+                "string-join-64",
+                "string-join of 64 words",
+                bench.parse("(string-join perf-words \"-\")"),
+                LispExp::string(words.join("-")),
+            ),
+            (
+                "split-string-128",
+                "split-string into 128 fields",
+                bench.parse("(split-string perf-csv \",\")"),
+                strings(&fields),
+            ),
+            (
+                "format-2",
+                "format with two %s",
+                bench.parse("(format \"%s-%s\" perf-a perf-b)"),
+                LispExp::string(format!("{}-{}", short("a"), short("b"))),
+            ),
+        ]
+    }
+
     /// Exact fuel scaling at `n`, `2n` and `4n`.
     #[cfg(not(feature = "perf-alloc"))]
     pub(super) struct Scaling {

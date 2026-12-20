@@ -902,6 +902,39 @@ mod tests {
     }
 
     #[test]
+    fn assoc_and_assq_preserve_list_boundaries() {
+        for search in ["assoc", "assq"] {
+            // A miss, a dotted tail that is not an entry, an empty alist, and
+            // elements that are not cons cells, which are skipped.
+            for args in [
+                "9 '((1 . a) (2 . b))",
+                "4 '((1 . a) 4 . b)",
+                "1 nil",
+                "1 '(1 nil (3 . c))",
+            ] {
+                assert_eq!(
+                    eval_ok(&format!("({search} {args})")),
+                    LispExp::nil(),
+                    "({search} {args})"
+                );
+            }
+            assert_eq!(
+                eval_ok(&format!("({search} 3 '(1 nil (3 . c)))")),
+                eval_ok("'(3 . c)")
+            );
+            assert!(matches!(
+                eval_err(&format!("({search} 1 7)")),
+                EvalError::WrongArgumentType { expected, got }
+                    if expected == "List" && got == LispExp::number(7.0)
+            ));
+            assert!(matches!(
+                eval_err(&format!("({search} 1)")),
+                EvalError::WrongNumberOfArguments { expected: 2, got: 1 }
+            ));
+        }
+    }
+
+    #[test]
     fn searches_distinguish_identity_from_structural_equality() {
         for value in [
             "(list 1 2)",

@@ -4,8 +4,8 @@
 //! validation, and final result destruction are outside each timed interval.
 use super::metrics::{Measurement, repeat_elapsed};
 use super::report::{Report, Row};
-use super::suite::{Bench, Meter};
-use crate::{LispExp, set_remaining};
+use super::suite::{Bench, Meter, alist, string_workloads};
+use crate::{EvalError, LispExp, eval, set_remaining};
 use std::collections::HashMap;
 use std::hint::black_box;
 use std::time::Instant;
@@ -32,7 +32,10 @@ impl Fixture {
 
 pub(super) fn timing(report: &mut Report) {
     evaluator(report);
+    recursion_depth(report);
     list_walks(report);
+    association_lists(report);
+    string_primitives(report);
     equality(report);
     printing(report);
 }
@@ -70,6 +73,18 @@ fn evaluator(report: &mut Report) {
             format!("(setq i 0) (while (< i {EVAL_ITERS}) (setq i (perf-inc i))) i"),
         ),
         (
+            "elapsed/v1/eval/function-3",
+            "3-argument function loop",
+            "(defun perf-add3 (a b c) (+ a b c))",
+            format!("(setq i 0) (while (< i {EVAL_ITERS}) (setq i (perf-add3 i 1 0))) i"),
+        ),
+        (
+            "elapsed/v1/eval/let",
+            "let with two bindings loop",
+            "",
+            format!("(setq i 0) (while (< i {EVAL_ITERS}) (setq i (let ((a i) (b 1)) (+ a b)))) i"),
+        ),
+        (
             "elapsed/v1/eval/macro",
             "macro expansion loop",
             "(defmacro perf-inc-macro (x) (list '+ x 1))",
@@ -103,11 +118,68 @@ fn evaluator(report: &mut Report) {
     }
     report.section(
         "EVALUATOR ELAPSED WORK",
-        "Wall-clock costs of the same fixed work under inline arithmetic, calls, \
-         expansion, and tail calls. Includes evaluator allocations and temporary \
-         destruction; excludes parsing and final result destruction. These rows \
-         complement fuel counts, which cannot see Rust implementation changes.",
+        "Wall-clock costs of the same fixed work under inline arithmetic, calls \
+         with one and three arguments, `let`, expansion, and tail calls. Includes \
+         evaluator allocations and temporary destruction; excludes parsing and \
+         final result destruction. These rows complement fuel counts, which cannot \
+         see Rust implementation changes.",
         rows,
+    );
+}
+
+/// The deepest non-tail recursion that still returns, found by doubling and
+/// then bisecting. A probe failing with anything but the depth guard's error
+/// is a broken workload, not a measurement.
+fn recursion_depth(report: &mut Report) {
+    const CAP: usize = 1 << 20;
+    let fixture = Fixture::new("(defun perf-deep (n) (if (= n 0) 0 (+ 1 (perf-deep (- n 1)))))");
+    let returns = |n: usize| -> bool {
+        let ast = fixture.0.parse(&format!("(perf-deep {n})"));
+        set_remaining(u32::MAX);
+        match eval(&ast, fixture.0.env.clone(), &fixture.0.ctx) {
+            Ok(value) => {
+                assert_eq!(value, LispExp::number(n as f64));
+                true
+            }
+            Err(EvalError::EvalDepthExceeded) => false,
+            Err(error) => panic!("(perf-deep {n}) failed: {error:?}"),
+        }
+    };
+    let (mut low, mut high) = (0, 1);
+    while high <= CAP && returns(high) {
+        low = high;
+        high *= 2;
+    }
+    let capped = high > CAP;
+    if !capped {
+        // `low` returns and `high` does not.
+        while high - low > 1 {
+            let middle = low + (high - low) / 2;
+            if returns(middle) {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+    }
+    let note = if capped {
+        format!("no probe up to {CAP} failed")
+    } else {
+        format!("(perf-deep {high}) fails with EvalDepthExceeded")
+    };
+    report.section(
+        "RECURSION DEPTH",
+        "How deep `(perf-deep N)` can go before the evaluator's depth guard refuses \
+         it. It adds one to the result of its recursive call, so the call is not in \
+         tail position; tail calls are not limited this way (see the tail-call \
+         check in the cost report).",
+        vec![Row::new(
+            "depth/v1/non-tail-recursion",
+            "deepest non-tail recursion",
+            low as f64,
+            format!("{low} levels"),
+            note,
+        )],
     );
 }
 
@@ -167,6 +239,130 @@ fn list_walks(report: &mut Report) {
         "Input lists and syntax are prepared once outside timing. Full traversal \
          is measured, including fuel charges and any temporary allocations. \
          Reverse includes allocating its output; output destruction is excluded.",
+        rows,
+    );
+}
+
+fn association_lists(report: &mut Report) {
+    const SHORT: usize = 20;
+    const LOOKUP_BATCH: usize = 256;
+    let last = SHORT - 1;
+    let fixture = Fixture::new("");
+    let env = &fixture.0.env;
+    env.set_variable(
+        "perf-symbol-alist".into(),
+        alist(SHORT, |i| LispExp::symbol(format!("k{i}"))),
+    );
+    env.set_variable(
+        "perf-string-alist".into(),
+        alist(SHORT, |i| LispExp::string(format!("k{i}"))),
+    );
+    env.set_variable(
+        "perf-number-alist".into(),
+        alist(LIST_LEN, |i| LispExp::number(i as f64)),
+    );
+
+    let mut rows = Vec::new();
+    for (key, label, source, expected) in [
+        (
+            "assq-hit-20",
+            "assq: last of 20 symbol keys",
+            format!("(assq 'k{last} perf-symbol-alist)"),
+            LispExp::cons(LispExp::symbol(format!("k{last}")), LispExp::number(last as f64)),
+        ),
+        (
+            "assoc-hit-20",
+            "assoc: last of 20 string keys",
+            format!("(assoc \"k{last}\" perf-string-alist)"),
+            LispExp::cons(LispExp::string(format!("k{last}")), LispExp::number(last as f64)),
+        ),
+    ] {
+        let ast = fixture.0.parse(&source);
+        let elapsed = repeat_elapsed(|| {
+            let mut results = Vec::with_capacity(LOOKUP_BATCH);
+            set_remaining(u32::MAX);
+            let start = Instant::now();
+            for _ in 0..LOOKUP_BATCH {
+                results.push(black_box(fixture.0.run(black_box(&ast))));
+            }
+            let elapsed = start.elapsed();
+            assert!(results.iter().all(|result| result == &expected));
+            elapsed
+        });
+        rows.push(timed_row(
+            &format!("elapsed/v1/alist/{key}"),
+            label,
+            elapsed,
+            LOOKUP_BATCH,
+            "ns/call",
+            "20 entries, the key in the last one; 256 calls",
+        ));
+    }
+    for (key, label, source) in [
+        ("assq-miss", "assq: missing key", "(assq -1 perf-number-alist)"),
+        ("assoc-miss", "assoc: missing key", "(assoc -1 perf-number-alist)"),
+    ] {
+        let ast = fixture.0.parse(source);
+        let elapsed = repeat_elapsed(|| {
+            let mut results = Vec::with_capacity(WALK_BATCH);
+            set_remaining(u32::MAX);
+            let start = Instant::now();
+            for _ in 0..WALK_BATCH {
+                results.push(black_box(fixture.0.run(black_box(&ast))));
+            }
+            let elapsed = start.elapsed();
+            assert!(results.iter().all(LispExp::is_nil));
+            elapsed
+        });
+        rows.push(timed_row(
+            &format!("elapsed/v1/alist/{key}"),
+            label,
+            elapsed,
+            LIST_LEN * WALK_BATCH,
+            "ns/entry",
+            "4,096 entries, all visited; 8 calls",
+        ));
+    }
+    report.section(
+        "ASSOCIATION LISTS",
+        "Lookups in prepared association lists: a hit in the last of 20 entries, \
+         the size of an alist written by hand, and misses over 4,096 entries, which \
+         visit every one. Argument evaluation and fuel charges are included; the \
+         alists are built outside timing.",
+        rows,
+    );
+}
+
+fn string_primitives(report: &mut Report) {
+    const STRING_BATCH: usize = 256;
+    let fixture = Fixture::new("");
+    let mut rows = Vec::new();
+    for (key, label, ast, expected) in string_workloads(&fixture.0) {
+        let elapsed = repeat_elapsed(|| {
+            let mut results = Vec::with_capacity(STRING_BATCH);
+            set_remaining(u32::MAX);
+            let start = Instant::now();
+            for _ in 0..STRING_BATCH {
+                results.push(black_box(fixture.0.run(black_box(&ast))));
+            }
+            let elapsed = start.elapsed();
+            assert!(results.iter().all(|result| result == &expected), "{key}");
+            elapsed
+        });
+        rows.push(timed_row(
+            &format!("elapsed/v1/string/{key}"),
+            label,
+            elapsed,
+            STRING_BATCH,
+            "ns/call",
+            "arguments bound outside timing; 256 calls; results dropped after timing",
+        ));
+    }
+    report.section(
+        "STRING PRIMITIVES",
+        "Calls whose arguments are strings already bound to variables, so what is \
+         timed is argument evaluation, the primitive and its result. These rows \
+         move when the primitives stop copying their arguments.",
         rows,
     );
 }

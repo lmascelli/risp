@@ -23,7 +23,7 @@ fn primitive_json_parse_string<T: LispContext>(
     exact_arity(args, 1)?;
     let text = expect_string(&args[0])?;
     charge(ctx, text.len())?;
-    parse_json(&text).map_err(|error| EvalError::Signal {
+    parse_json(text).map_err(|error| EvalError::Signal {
         symbol: LispExp::symbol("json-parse-error".into()),
         data: LispExp::proper_list(vec![
             LispExp::string(error.message),

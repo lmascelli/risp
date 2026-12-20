@@ -178,11 +178,11 @@ mod test {
 
     #[test]
     fn test_edge_negative_numbers() {
-        let input = "-42 -3.14";
+        let input = "-42 -2.5";
         let mut parser = Parser::new(input);
 
         assert_eq!(parser.next::<()>().unwrap(), LispExp::Number(-42.0));
-        assert_eq!(parser.next::<()>().unwrap(), LispExp::Number(-3.14));
+        assert_eq!(parser.next::<()>().unwrap(), LispExp::Number(-2.5));
     }
 
     #[test]

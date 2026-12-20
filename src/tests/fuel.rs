@@ -222,6 +222,51 @@ mod tests {
         }
     }
 
+    #[test]
+    fn assoc_and_assq_charge_only_visited_entries() {
+        for search in ["assoc", "assq"] {
+            for (key, budget, succeeds) in [
+                (1, 1, true),
+                (2, 2, true),
+                (3, 3, true),
+                (9, 3, true),
+                (1, 0, false),
+                (2, 1, false),
+                (9, 2, false),
+            ] {
+                let (env, ctx) = fuel_env(budget);
+                let _scope = ctx.fuel.begin();
+                let LispExp::Primitive { pointer, .. } = env.get_function(search).unwrap() else {
+                    panic!("{search} is not a primitive");
+                };
+                let alist = LispExp::proper_list(
+                    (1..=3)
+                        .map(|n| {
+                            LispExp::cons(LispExp::number(n as f64), LispExp::number(n as f64 * 10.0))
+                        })
+                        .collect(),
+                );
+                let result = pointer(&[LispExp::number(key as f64), alist], env.clone(), &ctx);
+                if succeeds {
+                    let expected = if key == 9 {
+                        LispExp::nil()
+                    } else {
+                        LispExp::cons(LispExp::number(key as f64), LispExp::number(key as f64 * 10.0))
+                    };
+                    assert_eq!(result, Ok(expected), "{search}: {key}");
+                } else {
+                    assert_eq!(result, Err(EvalError::OutOfFuel), "{search}: {key}");
+                }
+                assert_eq!(ctx.fuel.consume(1), Err(Exhausted));
+                // An empty alist visits no entries, even when the budget is exhausted.
+                assert_eq!(
+                    pointer(&[LispExp::number(1.0), LispExp::nil()], env, &ctx),
+                    Ok(LispExp::nil())
+                );
+            }
+        }
+    }
+
         #[test]
     fn string_join_charges_one_unit_per_string() {
         let strings = || ["a", "b", "c"].map(|s| LispExp::string(s.into())).to_vec();

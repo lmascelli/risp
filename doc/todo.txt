@@ -44,21 +44,14 @@ Aggiorna UnexpectedDot al contratto attuale. Mantieni le regressioni future
 collegate ai relativi task, senza indebolire asserzioni per far passare la
 suite.
 
-RISP-21 - Rendere affidabili gating dei test e lint [APERTO]
-Correggi DOC-3 usando un letterale non approssimazione di PI e applica
-cfg(test) al modulo test di src/lib.rs. Verifica enumerazione dei test, check
-normale e clippy; niente soppressioni globali o refactoring.
-
-RISP-22 - Riallineare manuali e docstring al codice attuale [APERTO]
+RISP-22 - Riallineare manuali e docstring al codice attuale [PARZIALE]
 Aggiorna README e le docstring atom/identita sulle API attuali di main, senza
 anticipare la facciata del branch. Elenca poi soltanto le sezioni obsolete di
 architettura-interprete.typ da correggere separatamente. Non cambiare codice
 funzionale.
-
-RISP-23 - Aggiungere CI ripetibile senza benchmark fragili [MIGLIORIA]
-Prepara CI per check, test/doctest e build/test perf-alloc. Non eseguire
-benchmark temporali come gate. Se fmt/clippy richiedono pulizia preesistente,
-separala dai fix funzionali e non aggiungere allow globali.
+Aggiornamento: README, docstring e manuale base sono fatti. Resta da
+correggere, una per volta, le sezioni di architettura-interprete.typ elencate
+nell'esito della scheda.
 
 RISP-24 - Decidere le regole di conversione numerica e substring [DECISIONE]
 Per INT-17 proponi una tabella breve dei contratti di string-to-number e
@@ -76,10 +69,13 @@ Verifica INT-4 residuo: distruzione di catene profonde acicliche di atom,
 ambienti e closure. Usa subprocess protetti, separa stack overflow da
 cicli/leak e non modificare il modello di memoria prima di una riproduzione.
 
-RISP-27 - Definire quote e indipendenza fra VM [COORDINARE]
+RISP-27 - Definire quote e indipendenza fra VM [PARZIALE]
 Progetta quote e budget per istanza senza implementare la facciata: distingui
 TLS, VM annidate, cleanup, spawn, dimensioni e profondita. Nessun vincolo
 dell'editor. Proponi il contratto da condividere col branch interfaccia.
+Aggiornamento: la profondita si misura sullo stack nativo e l'ospite la
+configura con LispContext::eval_stack_budget (default 512 KiB release e
+1.5 MiB debug); restano gli altri punti del contratto.
 
 RISP-28 - Definire risultato e ciclo di vita di spawn [COORDINARE]
 Per INT-18 proponi prima il contratto spawn compatibile col branch interfaccia:
@@ -101,11 +97,13 @@ Quando ti fornisco branch e commit della nuova interfaccia, confrontali con
 main e prepara solo una checklist di migrazione dei fix gia applicati. Non
 reimplementare la facciata nel main e non modificare branch o repository.
 
-RISP-32 - Ottimizzazioni soltanto dopo misure stabili [FUTURO]
+RISP-32 - Ottimizzazioni soltanto dopo misure stabili [PARZIALE]
 Ottimizza un solo hotspot nelle stringhe, iniziando dalle copie di
 expect_string. Mantieni semantica e API; misura A/B con tempi e allocazioni
 separati, senza PERF_BLESS su B. Riporta anche regressioni, non solo
 allocazioni risparmiate.
+Aggiornamento: le copie di expect_string sono tolte; il prossimo hotspot
+e substring, che costruisce un Vec<char> completo.
 
 RISP-33 - Contenere la crescita dell’interner dei simboli [COORDINARE]
 Analizza obarray/intern in src/lispexp.rs: proponi interner globale con sweep
@@ -139,6 +137,7 @@ Impatto basso/medio/alto indica quanto la modifica tocca contratti o file
 condivisi, non una compatibilita verificata col branch sconosciuto.
 
 STATI
+RISOLTO: corretto; la scheda riporta commit e verifiche (Appendice B).
 APERTO: il percorso problematico e ancora presente nel codice letto.
 PARZIALE: una parte e corretta; la scheda indica cio che rimane.
 DECISIONE: serve fissare il contratto; una differenza da Emacs non basta
@@ -189,38 +188,38 @@ Da coordinare: RISP-25/26/27/28/29/31/33, senza duplicare la facciata.
 Prestazioni successive: RISP-32. Nessuna ottimizzazione e obbligatoria ora.
 
 INDICE DELLE SCHEDE
-RISP-01 [P1; APERTO] Vincolare FuelScope al thread di creazione
-RISP-02 [P1; APERTO] Passare alle macro argomenti manipolabili come dati
-RISP-03 [P2; PARZIALE] Completare la protezione dei nomi riservati nei binding
-RISP-04 [P1; APERTO] Aggiornare la lista nell'ambiente che possiede il binding
-RISP-05 [P2; APERTO] Eliminare duplicati fra i nuovi elementi delle liste
-RISP-06 [P1; APERTO] Distinguere identita e uguaglianza nelle ricerche
-RISP-07 [P2; APERTO] Restituire la coda originale da member e memq
-RISP-08 [P1; PARZIALE] Uniformare gli alias nelle chiamate nominate
-RISP-09 [P2; APERTO] Accettare Primitive nelle chiamate con testa calcolata
-RISP-10 [P2; APERTO] Verificare realmente la chiamabilita in functionp
-RISP-11 [P2; APERTO] Completare la grammatica dei numeri del lettore
-RISP-12 [P2; APERTO] Chiudere i simboli sui delimitatori corretti
-RISP-13 [P2; PARZIALE] Espandere code puntate e mappe nel backquote
-RISP-14 [P2; APERTO] Contare i livelli di backquote e unquote
-RISP-15 [P2; APERTO] Rifiutare argomenti in eccesso dove la firma e fissa
-RISP-16 [P2; DECISIONE] Non ignorare forme aggiuntive nel ramo else di if
+RISP-01 [P1; RISOLTO] Vincolare FuelScope al thread di creazione
+RISP-02 [P1; RISOLTO] Passare alle macro argomenti manipolabili come dati
+RISP-03 [P2; RISOLTO] Completare la protezione dei nomi riservati nei binding
+RISP-04 [P1; RISOLTO] Aggiornare la lista nell'ambiente che possiede il binding
+RISP-05 [P2; RISOLTO] Eliminare duplicati fra i nuovi elementi delle liste
+RISP-06 [P1; RISOLTO] Distinguere identita e uguaglianza nelle ricerche
+RISP-07 [P2; RISOLTO] Restituire la coda originale da member e memq
+RISP-08 [P1; RISOLTO] Uniformare gli alias nelle chiamate nominate
+RISP-09 [P2; RISOLTO] Accettare Primitive nelle chiamate con testa calcolata
+RISP-10 [P2; RISOLTO] Verificare realmente la chiamabilita in functionp
+RISP-11 [P2; RISOLTO] Completare la grammatica dei numeri del lettore
+RISP-12 [P2; RISOLTO] Chiudere i simboli sui delimitatori corretti
+RISP-13 [P2; RISOLTO] Espandere code puntate e mappe nel backquote
+RISP-14 [P2; RISOLTO] Contare i livelli di backquote e unquote
+RISP-15 [P2; RISOLTO] Rifiutare argomenti in eccesso dove la firma e fissa
+RISP-16 [P2; RISOLTO] Non ignorare forme aggiuntive nel ramo else di if
 RISP-17 [P2; APERTO] Isolare e completare la verifica di bootstrap
 RISP-18 [P1; APERTO] Addebitare le visite prima di materializzare liste
 RISP-19 [P1; PARZIALE] Addebitare il lavoro di make-string prima dell'allocazione
 RISP-20 [P2; APERTO] Recuperare le regressioni del lettore escluse dalla suite
-RISP-21 [P2; APERTO] Rendere affidabili gating dei test e lint
-RISP-22 [P2; APERTO] Riallineare manuali e docstring al codice attuale
-RISP-23 [P2; MIGLIORIA] Aggiungere CI ripetibile senza benchmark fragili
+RISP-21 [P2; RISOLTO] Rendere affidabili gating dei test e lint
+RISP-22 [P2; PARZIALE] Riallineare manuali e docstring al codice attuale
+RISP-23 [P2; RISOLTO] Aggiungere CI ripetibile senza benchmark fragili
 RISP-24 [P2; DECISIONE] Decidere le regole di conversione numerica e substring
 RISP-25 [P1; COORDINARE] Progettare la raccolta dei cicli senza invalidare closure vive
 RISP-26 [P2; VERIFICA] Verificare profondita residua negli oggetti runtime
-RISP-27 [P1; COORDINARE] Definire quote e indipendenza fra VM
+RISP-27 [P1; PARZIALE] Definire quote e indipendenza fra VM
 RISP-28 [P2; COORDINARE] Definire risultato e ciclo di vita di spawn
 RISP-29 [P2; COORDINARE] Uniformare errori e diagnostica pubblica
 RISP-30 [P2; DECISIONE] Definire aggiornamenti atomici degli atom
 RISP-31 [P2; ALTRO BRANCH] Tenere il rifacimento della facciata nel branch dedicato
-RISP-32 [P3; FUTURO] Ottimizzazioni soltanto dopo misure stabili
+RISP-32 [P3; PARZIALE] Ottimizzazioni soltanto dopo misure stabili
 RISP-33 [P2; COORDINARE] Contenere la crescita dell’interner dei simboli
 
 SCHEDE DETTAGLIATE
@@ -228,7 +227,7 @@ SCHEDE DETTAGLIATE
 
 RISP-01 - Vincolare FuelScope al thread di creazione
 ------------------------------------------------------------------------------
-Stato: APERTO | Priorita: P1 | Impatto: basso
+Stato: RISOLTO | Priorita: P1 | Impatto: basso
 Riferimenti precedenti: nuovo; politica delle risorse
 Dipendenze: nessuna
 
@@ -251,7 +250,15 @@ Criteri di completamento
 Il trasferimento tra thread non compila; i rientri sullo stesso thread non
 ricaricano e un nuovo scope esterno ricarica come prima.
 
-PROMPT BREVE
+Esito
+stato: risolto
+commit applicato: 88a951d
+verifiche eseguite (19/12/2026, 2935dd6, Rust 1.99.0): cargo test --doc, i due
+  compile_fail su FuelScope passano; cargo test --lib tests::fuel: 21
+  passati, rientri e nuovo scope esterno compresi
+parti rinviate: RISP-27, budget separati fra VM
+
+PROMPT BREVE (NON PIU DA ESEGUIRE)
 In src/fuel.rs rendi FuelScope non Send/non Sync con un marker privato.
 Preserva rientri e budget. Aggiungi un doctest compile_fail sul trasferimento
 fra thread e verifica i test fuel mirati.
@@ -259,7 +266,7 @@ fra thread e verifica i test fuel mirati.
 
 RISP-02 - Passare alle macro argomenti manipolabili come dati
 ------------------------------------------------------------------------------
-Stato: APERTO | Priorita: P1 | Impatto: medio
+Stato: RISOLTO | Priorita: P1 | Impatto: medio
 Riferimenti precedenti: nuovo; incoerenze del linguaggio nel todo
 Dipendenze: nessuna
 
@@ -285,7 +292,16 @@ Una macro puo leggere con car/cdr un argomento come (+ 1 2); gli effetti
 collaterali dell'argomento non avvengono durante il binding; quote e &rest
 restano corretti.
 
-PROMPT BREVE
+Esito
+stato: risolto
+commit applicato: 0bd2746; liste di parametri vuote generate da macro in
+  08d7dda
+verifiche eseguite (19/12/2026, 2935dd6, Rust 1.99.0): cargo test --lib
+  macro_arguments_ macro_optional_and_rest macro_destructured_expansion: 5
+  passati; (defmacro m (x) (list 'quote (car x))) (m (+ 1 2)) vale +
+parti rinviate: nessuna
+
+PROMPT BREVE (NON PIU DA ESEGUIRE)
 Correggi eval_macro_or_function_call_step: gli argomenti delle macro devono
 essere dati destrutturabili con car/cdr, senza valutazione anticipata. Copri
 quote, optional/rest ed espansione nel chiamante. Non cambiare
@@ -294,7 +310,7 @@ bind_lambda_args per le funzioni.
 
 RISP-03 - Completare la protezione dei nomi riservati nei binding
 ------------------------------------------------------------------------------
-Stato: PARZIALE | Priorita: P2 | Impatto: medio
+Stato: RISOLTO | Priorita: P2 | Impatto: medio
 Riferimenti precedenti: INT-22, parte residua
 Dipendenze: nessuna
 
@@ -319,7 +335,15 @@ t, nil e :keyword sono rifiutati nei binding indicati con un errore
 comprensibile; le variabili ordinarie e i parametri optional/rest continuano a
 funzionare.
 
-PROMPT BREVE
+Esito
+stato: risolto
+commit applicato: 13f9031
+verifiche eseguite (19/12/2026, 2935dd6, Rust 1.99.0): cargo test --lib
+  _rejects_reserved_bindings: 7 passati, uno per setq, let, let*, defvar,
+  defconst, dolist e dotimes
+parti rinviate: nessuna
+
+PROMPT BREVE (NON PIU DA ESEGUIRE)
 Completa INT-22 in src/eval.rs: rifiuta t/nil/keyword in setq, let/let*,
 defvar/defconst e variabili dolist/dotimes. Riusa un controllo interno;
 mantieni le API pubbliche e aggiungi regressioni per ciascun costrutto.
@@ -327,7 +351,7 @@ mantieni le API pubbliche e aggiungi regressioni per ciascun costrutto.
 
 RISP-04 - Aggiornare la lista nell'ambiente che possiede il binding
 ------------------------------------------------------------------------------
-Stato: APERTO | Priorita: P1 | Impatto: basso
+Stato: RISOLTO | Priorita: P1 | Impatto: basso
 Riferimenti precedenti: INT-15, ambiente
 Dipendenze: nessuna
 
@@ -352,7 +376,16 @@ Una chiamata annidata aggiorna il binding esterno; un let che oscura la lista
 modifica soltanto la propria lista. I tre percorsi e le condizioni di errore
 sono coperti.
 
-PROMPT BREVE
+Esito
+stato: risolto
+commit applicato: be8a1ff
+verifiche eseguite (19/12/2026, 2935dd6, Rust 1.99.0): cargo test --lib
+  list_mutations_update_: 3 passati; una funzione che chiama add-to-list
+  dentro un let aggiorna il legame globale, un let che oscura la lista
+  cambia solo la propria
+parti rinviate: nessuna
+
+PROMPT BREVE (NON PIU DA ESEGUIRE)
 Correggi INT-15 in src/base/lists.rs: add/append/remove-from-list aggiornino
 il binding esistente piu vicino. Conserva firme &rest e valori restituiti.
 Verifica ambiente globale, scope annidato e shadowing locale.
@@ -360,7 +393,7 @@ Verifica ambiente globale, scope annidato e shadowing locale.
 
 RISP-05 - Eliminare duplicati fra i nuovi elementi delle liste
 ------------------------------------------------------------------------------
-Stato: APERTO | Priorita: P2 | Impatto: basso
+Stato: RISOLTO | Priorita: P2 | Impatto: basso
 Riferimenti precedenti: INT-15, duplicati e diagnostica
 Dipendenze: RISP-04 consigliato
 
@@ -386,7 +419,15 @@ Le aggiunte ripetute nella stessa chiamata non duplicano valori; quelli gia
 presenti restano unici. Ordine, confronto equal e valore restituito sono
 espliciti.
 
-PROMPT BREVE
+Esito
+stato: risolto
+commit applicato: 63c1b77
+verifiche eseguite (19/12/2026, 2935dd6, Rust 1.99.0): cargo test --lib
+  list_mutations_skip_duplicate remove_from_list_names_itself: 2 passati;
+  (add-to-list 'l 2 2 3) con l = (1) da (3 2 1)
+parti rinviate: nessuna
+
+PROMPT BREVE (NON PIU DA ESEGUIRE)
 In src/base/lists.rs elimina i duplicati fra argomenti di add-to-list e
 append-to-list. Mantieni la firma e l'ordine attuale, documentandolo. Correggi
 anche il messaggio remove-from-list che nomina add-to-list.
@@ -394,7 +435,7 @@ anche il messaggio remove-from-list che nomina add-to-list.
 
 RISP-06 - Distinguere identita e uguaglianza nelle ricerche
 ------------------------------------------------------------------------------
-Stato: APERTO | Priorita: P1 | Impatto: basso
+Stato: RISOLTO | Priorita: P1 | Impatto: basso
 Riferimenti precedenti: INT-16, confronto
 Dipendenze: nessuna
 
@@ -418,7 +459,16 @@ Oggetti distinti ma equal sono trovati da member/assoc e non da memq/assq;
 cloni dello stesso oggetto sono trovati. Coprire almeno liste, stringhe e
 fiber.
 
-PROMPT BREVE
+Esito
+stato: risolto
+commit applicato: f74065e
+verifiche eseguite (19/12/2026, 2935dd6, Rust 1.99.0): cargo test --lib
+  searches_distinguish searches_use_eq: 2 passati; memq e assq non trovano
+  liste o stringhe uguali ma distinte e trovano lo stesso oggetto, anche
+  una fiber
+parti rinviate: nessuna
+
+PROMPT BREVE (NON PIU DA ESEGUIRE)
 Correggi INT-16: memq/assq usino la relazione di eq, member/assoc mantengano
 equal. Condividi il confronto internamente con predicates.rs, aggiorna
 docstring e verifica oggetti uguali ma distinti e identici.
@@ -426,7 +476,7 @@ docstring e verifica oggetti uguali ma distinti e identici.
 
 RISP-07 - Restituire la coda originale da member e memq
 ------------------------------------------------------------------------------
-Stato: APERTO | Priorita: P2 | Impatto: basso
+Stato: RISOLTO | Priorita: P2 | Impatto: basso
 Riferimenti precedenti: INT-16, condivisione e copie
 Dipendenze: RISP-06
 
@@ -449,7 +499,15 @@ Criteri di completamento
 Per l=(1 2 3), la coda trovata da member per 2 e eq a cdr(l). Una ricerca
 fallita restituisce nil; nessuna nuova cons viene costruita per il risultato.
 
-PROMPT BREVE
+Esito
+stato: risolto
+commit applicato: 4abe170
+verifiche eseguite (19/12/2026, 2935dd6, Rust 1.99.0): cargo test --lib
+  member_and_memq_: 3 passati; con l = (1 2 3), (eq (member 2 l) (cdr l))
+  vale t
+parti rinviate: nessuna
+
+PROMPT BREVE (NON PIU DA ESEGUIRE)
 Riscrivi find_member come cammino sulle Cons: member/memq restituiscano la
 coda originale condivisa, non una copia. Conserva i confronti distinti e il
 fuel per elemento visitato; verifica identita del risultato e fallimento.
@@ -457,7 +515,7 @@ fuel per elemento visitato; verifica identita del risultato e fallimento.
 
 RISP-08 - Uniformare gli alias nelle chiamate nominate
 ------------------------------------------------------------------------------
-Stato: PARZIALE | Priorita: P1 | Impatto: medio
+Stato: RISOLTO | Priorita: P1 | Impatto: medio
 Riferimenti precedenti: uniformazione chiamate; correzione alias gia parziale
 Dipendenze: nessuna
 
@@ -480,7 +538,15 @@ Aliases validi funzionano da chiamata nominata e funcall; cicli e target
 assenti falliscono in modo coerente. Una ricorsione in coda attraverso un
 alias non fa crescere lo stack.
 
-PROMPT BREVE
+Esito
+stato: risolto
+commit applicato: 8fe208e
+verifiche eseguite (19/12/2026, 2935dd6, Rust 1.99.0): cargo test --lib
+  named_call_ named_self_referential named_mutually: 5 passati: catene,
+  target assente, cicli e ricorsione in coda attraverso un alias
+parti rinviate: nessuna
+
+PROMPT BREVE (NON PIU DA ESEGUIRE)
 Allinea eval_function_call_step alla risoluzione alias gia presente in
 call_callable. Riusa il resolver senza perdere il trampolino delle lambda.
 Verifica catene, cicli, nome del target assente e ricorsione in coda.
@@ -488,7 +554,7 @@ Verifica catene, cicli, nome del target assente e ricorsione in coda.
 
 RISP-09 - Accettare Primitive nelle chiamate con testa calcolata
 ------------------------------------------------------------------------------
-Stato: APERTO | Priorita: P2 | Impatto: medio
+Stato: RISOLTO | Priorita: P2 | Impatto: medio
 Riferimenti precedenti: uniformazione chiamate
 Dipendenze: nessuna
 
@@ -510,7 +576,14 @@ Criteri di completamento
 Una testa calcolata che produce Primitive e chiamabile; gli argomenti sono
 valutati una volta. Gli errori di tipo e di arita rimangono coerenti.
 
-PROMPT BREVE
+Esito
+stato: risolto
+commit applicato: 718e975
+verifiche eseguite (19/12/2026, 2935dd6, Rust 1.99.0): cargo test --lib
+  computed_primitive_: 5 passati
+parti rinviate: nessuna
+
+PROMPT BREVE (NON PIU DA ESEGUIRE)
 In eval_step_permitted gestisci una testa calcolata che produce
 LispExp::Primitive, come gia avviene per Lambda/Native. Verifica argomenti
 valutati una sola volta e dispatch coerente con funcall; preserva backtrace e
@@ -519,7 +592,7 @@ TCO.
 
 RISP-10 - Verificare realmente la chiamabilita in functionp
 ------------------------------------------------------------------------------
-Stato: APERTO | Priorita: P2 | Impatto: basso
+Stato: RISOLTO | Priorita: P2 | Impatto: basso
 Riferimenti precedenti: uniformazione chiamate e predicati
 Dipendenze: RISP-08
 
@@ -541,7 +614,14 @@ Criteri di completamento
 Lambda, Primitive e Native sono riconosciuti; binding non callable, alias
 assenti e ciclici non danno un falso positivo e non vengono eseguiti.
 
-PROMPT BREVE
+Esito
+stato: risolto
+commit applicato: cca4c83
+verifiche eseguite (19/12/2026, 2935dd6, Rust 1.99.0): cargo test --lib
+  functionp_: 4 passati
+parti rinviate: nessuna
+
+PROMPT BREVE (NON PIU DA ESEGUIRE)
 Correggi primitive_functionp: per i simboli verifica il callable risolto, non
 la sola presenza del binding. Restituisci nil per alias invalidi/ciclici senza
 eseguirli. Riusa il resolver interno e copri Lambda, Primitive e Native.
@@ -549,7 +629,7 @@ eseguirli. Riusa il resolver interno e copri Lambda, Primitive e Native.
 
 RISP-11 - Completare la grammatica dei numeri del lettore
 ------------------------------------------------------------------------------
-Stato: APERTO | Priorita: P2 | Impatto: medio
+Stato: RISOLTO | Priorita: P2 | Impatto: medio
 Riferimenti precedenti: LET-4; parte di INT-17
 Dipendenze: nessuna
 
@@ -573,7 +653,17 @@ Criteri di completamento
 .9, +5, 1e5 e 2.5e-3 diventano numeri; simboli e token malformati sono
 distinti; segni, esponenti incompleti, EOF e recupero sono coperti.
 
-PROMPT BREVE
+Esito
+stato: risolto
+commit applicato: a28f20d; manuale in b231287
+verifiche eseguite (19/12/2026, 2935dd6, Rust 1.99.0): cargo test --lib
+  test_complete_number_grammar test_incomplete_exponents
+  test_nonfinite_numbers numeric_errors_preserve new_number_spellings: 5
+  passati; (list .9 +5 1e5 2.5e-3) da (0.9 5 100000 0.0025), e 1e e 1e+
+  restano simboli
+parti rinviate: RISP-24, NaN, infiniti e string-to-number
+
+PROMPT BREVE (NON PIU DA ESEGUIRE)
 Correggi LET-4 in src/parser.rs: supporta .9, +5 ed esponenti finiti,
 preservando +, -, 1+ e simboli alfanumerici. Mantieni recupero e limite di
 profondita. Copri token validi, esponenti incompleti ed EOF.
@@ -581,7 +671,7 @@ profondita. Copri token validi, esponenti incompleti ed EOF.
 
 RISP-12 - Chiudere i simboli sui delimitatori corretti
 ------------------------------------------------------------------------------
-Stato: APERTO | Priorita: P2 | Impatto: medio
+Stato: RISOLTO | Priorita: P2 | Impatto: medio
 Riferimenti precedenti: LET-5, parte lessicale
 Dipendenze: RISP-11 consigliato
 
@@ -603,7 +693,15 @@ Criteri di completamento
 CR separa foo e bar; una stringa o un prefisso adiacente inizia un nuovo
 token. Commenti, CRLF e recupero da errore non perdono caratteri.
 
-PROMPT BREVE
+Esito
+stato: risolto
+commit applicato: 11fefca; manuale e test di prin1-to-string in 4a7bd23
+verifiche eseguite (19/12/2026, 2935dd6, Rust 1.99.0): cargo test --lib
+  symbol_reader_delimiters symbol_cr_and_crlf numeric_error_recovery
+  adjacent_symbol_reader: 4 passati
+parti rinviate: nessuna; #' e ?a restano una scelta a parte
+
+PROMPT BREVE (NON PIU DA ESEGUIRE)
 Correggi InSymbol in src/parser.rs: CR come spazio; virgolette, apici,
 backquote e virgole terminino il simbolo senza perdere il token seguente.
 Allinea discard_numeric_tail; copri adiacenza, commenti e CRLF. Non aggiungere
@@ -612,7 +710,7 @@ Allinea discard_numeric_tail; copri adiacenza, commenti e CRLF. Non aggiungere
 
 RISP-13 - Espandere code puntate e mappe nel backquote
 ------------------------------------------------------------------------------
-Stato: PARZIALE | Priorita: P2 | Impatto: medio
+Stato: RISOLTO | Priorita: P2 | Impatto: medio
 Riferimenti precedenti: INT-11, strutture
 Dipendenze: nessuna
 
@@ -635,7 +733,16 @@ Con b=2, `(a . ,b) produce (a . 2) e una mappa con valore ,b contiene 2.
 Splice invalido interrompe prima degli effetti successivi; la visita resta
 iterativa.
 
-PROMPT BREVE
+Esito
+stato: risolto
+commit applicato: ddb013e
+verifiche eseguite (19/12/2026, 2935dd6, Rust 1.99.0): cargo test --lib
+  backquote_expands_dotted backquote_orders_cons backquote_preserves_cons
+  backquote_rejects_misplaced backquote_rejects_improper: 5 passati; con
+  x = 5, `(1 . ,x) da (1 . 5) e `{:a ,x} da {:a 5}
+parti rinviate: nessuna
+
+PROMPT BREVE (NON PIU DA ESEGUIRE)
 Estendi eval_backquote iterativo a Cons/code puntate e valori Map. Preserva
 ordine degli unquote e dati quotati; rifiuta splice in posizioni non ammesse.
 Non modificare ancora i livelli di backquote annidati.
@@ -643,7 +750,7 @@ Non modificare ancora i livelli di backquote annidati.
 
 RISP-14 - Contare i livelli di backquote e unquote
 ------------------------------------------------------------------------------
-Stato: APERTO | Priorita: P2 | Impatto: medio
+Stato: RISOLTO | Priorita: P2 | Impatto: medio
 Riferimenti precedenti: INT-11, annidamento
 Dipendenze: RISP-13
 
@@ -665,7 +772,15 @@ Template a due e tre livelli conservano gli unquote interni fino
 all'espansione corretta; gli effetti avvengono al momento previsto e una
 singola espansione gia valida non cambia.
 
-PROMPT BREVE
+Esito
+stato: risolto
+commit applicato: de1b92e
+verifiche eseguite (19/12/2026, 2935dd6, Rust 1.99.0): cargo test --lib
+  backquote_two_levels backquote_three_levels backquote_depth_reaches
+  deep_nested_backquote: 4 passati
+parti rinviate: nessuna
+
+PROMPT BREVE (NON PIU DA ESEGUIRE)
 Completa INT-11: aggiungi la profondita di quasiquote ai task di
 eval_backquote, valutando unquote/splice solo al livello attivo. Mantieni
 visita iterativa e copri due/tre livelli con effetti collaterali osservabili.
@@ -673,7 +788,7 @@ visita iterativa e copri due/tre livelli con effetti collaterali osservabili.
 
 RISP-15 - Rifiutare argomenti in eccesso dove la firma e fissa
 ------------------------------------------------------------------------------
-Stato: APERTO | Priorita: P2 | Impatto: basso
+Stato: RISOLTO | Priorita: P2 | Impatto: basso
 Riferimenti precedenti: nuovo; contratto delle primitive
 Dipendenze: nessuna
 
@@ -697,7 +812,15 @@ Criteri di completamento
 Ogni primitiva indicata accetta la propria arita e rifiuta sia difetti sia
 eccessi. Le firme variadiche non vengono ristrette per analogia.
 
-PROMPT BREVE
+Esito
+stato: risolto
+commit applicato: 5d2cd78
+verifiche eseguite (19/12/2026, 2935dd6, Rust 1.99.0): cargo test --lib
+  fixed_arity_: 2 passati; (make-atom 1 2), (reset a 2 3) e (resume f 2)
+  danno WrongNumberOfArguments
+parti rinviate: nessuna
+
+PROMPT BREVE (NON PIU DA ESEGUIRE)
 Valida l'arita esatta di make-atom, deref, reset, resume e fiber-done-p
 secondo le docstring. Usa exact_arity, copri argomenti mancanti/eccessivi e
 non cambiare funzioni variadiche o contratti diversi documentati.
@@ -705,7 +828,7 @@ non cambiare funzioni variadiche o contratti diversi documentati.
 
 RISP-16 - Non ignorare forme aggiuntive nel ramo else di if
 ------------------------------------------------------------------------------
-Stato: DECISIONE | Priorita: P2 | Impatto: medio
+Stato: RISOLTO | Priorita: P2 | Impatto: medio
 Riferimenti precedenti: INT-24
 Dipendenze: nessuna
 
@@ -727,7 +850,16 @@ Criteri di completamento
 Nessuna forma in eccesso e ignorata silenziosamente; il contratto scelto
 specifica valore finale, effetti, posizione di coda e comportamento di yield.
 
-PROMPT BREVE
+Esito
+stato: risolto
+commit applicato: 15500f7
+contratto scelto: le forme else sono tutte valutate in ordine, come in
+  Emacs; l'ultima e in posizione di coda e yield vale come nei corpi
+verifiche eseguite (19/12/2026, 2935dd6, Rust 1.99.0): cargo test --lib
+  if_else_: 6 passati
+parti rinviate: nessuna
+
+PROMPT BREVE (NON PIU DA ESEGUIRE)
 Analizza INT-24 nel ramo if: proponi in poche righe else multiplo oppure arita
 massima tre e le conseguenze su TCO/yield. Non implementare prima che scelga
 il contratto.
@@ -870,7 +1002,7 @@ suite.
 
 RISP-21 - Rendere affidabili gating dei test e lint
 ------------------------------------------------------------------------------
-Stato: APERTO | Priorita: P2 | Impatto: basso
+Stato: RISOLTO | Priorita: P2 | Impatto: basso
 Riferimenti precedenti: DOC-3; riordino delle verifiche
 Dipendenze: nessuna
 
@@ -894,7 +1026,17 @@ Il normale cargo check non compila helper di test; la lista dei test attivi
 resta invariata. Clippy non fallisce sul letterale e gli altri eventuali
 problemi sono riportati distintamente.
 
-PROMPT BREVE
+Esito
+stato: risolto
+commit applicato: "gate the test module and clear the build warnings"
+  (serie del passo 1; hash da annotare dopo l'applicazione)
+verifiche eseguite (19/12/2026, Rust 1.99.0): cargo check senza avvisi;
+  cargo test -- --list: 532 voci, come prima; cargo clippy --all-targets
+  termina con 0. Restano 83 avvisi preesistenti di clippy, contati per lint
+  nel messaggio del commit.
+parti rinviate: nessuna
+
+PROMPT BREVE (NON PIU DA ESEGUIRE)
 Correggi DOC-3 usando un letterale non approssimazione di PI e applica
 cfg(test) al modulo test di src/lib.rs. Verifica enumerazione dei test, check
 normale e clippy; niente soppressioni globali o refactoring.
@@ -902,7 +1044,7 @@ normale e clippy; niente soppressioni globali o refactoring.
 
 RISP-22 - Riallineare manuali e docstring al codice attuale
 ------------------------------------------------------------------------------
-Stato: APERTO | Priorita: P2 | Impatto: basso
+Stato: PARZIALE | Priorita: P2 | Impatto: basso
 Riferimenti precedenti: DOC-1; parte documentale di INT-21
 Dipendenze: nessuna
 
@@ -928,16 +1070,62 @@ Gli esempi usano le API di main; il manuale non descrive come attuali le
 vecchie implementazioni; gli esempi atom usano make-atom. I task funzionali
 restano separati dal commit documentale.
 
+Esito
+stato: parziale
+commit applicato: "doc: README, base index and docstrings follow main"
+  (serie del passo 1; hash da annotare dopo l'applicazione)
+verifiche eseguite (19/12/2026, Rust 1.99.0): i nomi di (all-functions)
+  coincidono con quelli del manuale base, 114; ogni nota di CURRENT BEHAVIOR
+  provata con un programma; cargo test: 524 passati.
+parti rinviate: le sezioni di doc/architettura-interprete.typ elencate qui
+  sotto, da correggere una per volta (righe a 2935dd6).
+- Introduzione, "Comportamento e difetti", "Convenzioni" (27-90) e
+  "Mantenere aggiornato questo manuale" (2780-2795): percorsi core/src/lisp/
+  invece di src/; rimandi a rapporto-problemi.typ, che non c'e piu: le schede
+  sono in questo file, e l'Appendice A mappa i vecchi ID.
+- "I file e i livelli" (104) e "Il lettore" (715): il parser non e a
+  discesa ricorsiva, legge con una pila esplicita e MAX_READ_DEPTH = 256.
+- "eq, eql ed equal" (500): eq ha i rami per lambda, atomi, fiber e
+  primitive (INT-7); per una fiber (eq f f) vale t.
+- "Liberare una lista lunga" (579-582): anche le catene nei car si
+  liberano senza ricorsione (INT-4).
+- "Come lega ciascuna forma" (1140-1147): setq di un nome assente lega
+  nella radice (INT-3); add-to-list aggiorna il legame visibile piu vicino
+  (RISP-04).
+- "Il trampolino", riquadro (1312-1316): la ricorsione non in coda e
+  limitata da MAX_EVAL_DEPTH = 32 (INT-2).
+- "Cicli" (1524-1528) e "Dove si paga" (2370-2376): dolist e dotimes
+  addebitano un'unita per iterazione, anche con il corpo vuoto (INT-5).
+- "Il backquote" (1738-1783): estratto e testo descrivono la versione
+  ricorsiva a un livello; ora la visita e iterativa, espande code puntate e
+  valori delle mappe e conta i livelli (RISP-13, RISP-14).
+- "Dove si puo sospendere" (2175): YieldNotAllowed attraversa
+  condition-case, che non lo intercetta (INT-10).
+- "Cosa l'interprete esporta" (2531-2539): parla di lisp/mod.rs e di
+  rsedit_core; mancano ParserError, SourceMap, Location, FiberStatus,
+  LispNative e BASE_FUNCTION_INDEX, e measure non e piu solo dei test.
+- "Gli strumenti comuni" (2600-2610): find_member cammina sulle celle
+  (RISP-07), e con questa serie anche find_assoc; memq e assq confrontano
+  con eq (RISP-06).
+- "Semantiche da conoscere", riga di format (2630): format copia le barre
+  rovesciate cosi come sono (INT-12).
+- "Differenze da Emacs Lisp" (2666-2702): superate le righe su setq di un
+  nome nuovo (ora globale), if con piu forme else (ora tutte, come progn),
+  backquote annidato e add-to-list.
+
 PROMPT BREVE
 Aggiorna README e le docstring atom/identita sulle API attuali di main, senza
 anticipare la facciata del branch. Elenca poi soltanto le sezioni obsolete di
 architettura-interprete.typ da correggere separatamente. Non cambiare codice
 funzionale.
+Aggiornamento: README, docstring e manuale base sono fatti. Resta da
+correggere, una per volta, le sezioni di architettura-interprete.typ elencate
+nell'esito della scheda.
 
 
 RISP-23 - Aggiungere CI ripetibile senza benchmark fragili
 ------------------------------------------------------------------------------
-Stato: MIGLIORIA | Priorita: P2 | Impatto: basso
+Stato: RISOLTO | Priorita: P2 | Impatto: basso
 Riferimenti precedenti: todo: CI e disciplina dei commit
 Dipendenze: RISP-20/21 consigliati
 
@@ -961,7 +1149,17 @@ CI esegue le verifiche ripetibili e non i benchmark temporali come gate. Le
 differenze preesistenti sono visibili e non nascoste con allow globali.
 Lockfile e toolchain hanno una politica esplicita.
 
-PROMPT BREVE
+Esito
+stato: risolto
+commit applicato: "ci: check, tests and the exact performance checks on
+  every push" (serie del passo 1; hash da annotare dopo l'applicazione)
+verifiche eseguite (19/12/2026, Rust 1.99.0): ogni passo del workflow
+  eseguito in locale, tutti con esito 0. Il workflow non e ancora girato su
+  GitHub Actions: il primo run lo conferma.
+parti rinviate: pulizia della formattazione e degli avvisi di clippy, in
+  commit separati; non hanno una scheda
+
+PROMPT BREVE (NON PIU DA ESEGUIRE)
 Prepara CI per check, test/doctest e build/test perf-alloc. Non eseguire
 benchmark temporali come gate. Se fmt/clippy richiedono pulizia preesistente,
 separala dai fix funzionali e non aggiungere allow globali.
@@ -1073,7 +1271,7 @@ cicli/leak e non modificare il modello di memoria prima di una riproduzione.
 
 RISP-27 - Definire quote e indipendenza fra VM
 ------------------------------------------------------------------------------
-Stato: COORDINARE | Priorita: P1 | Impatto: alto
+Stato: PARZIALE | Priorita: P1 | Impatto: alto
 Riferimenti precedenti: INT-13, quote; todo risorse
 Dipendenze: RISP-01 indipendente; RISP-18/19 possono procedere
 
@@ -1098,10 +1296,45 @@ Il contratto distingue limiti di memoria da fuel e timeout; descrive due VM
 sullo stesso thread, spawn e rientri. Sono identificati i punti da condividere
 con la nuova interfaccia.
 
+Esito
+stato: parziale
+commit applicato: "the depth guard counts native stack, not steps" e
+  "the host sets the stack budget of evaluation" (dopo la serie del passo
+  1; hash da annotare dopo l'applicazione). Al posto dei 32 passi di
+  MAX_EVAL_DEPTH, un passo che partirebbe oltre il budget dalla posizione
+  del passo piu esterno da EvalDepthExceeded. Il secondo commit aggiunge
+  il metodo con default LispContext::eval_stack_budget, letto dal passo
+  piu esterno di ogni thread; spawn crea il thread con budget + 2 MiB.
+verifiche eseguite (19/12/2026, Rust 1.99.0): passi della CI in locale,
+  tutti con esito 0: check con -D warnings; cargo test debug e release
+  526 + 3 + 2; con perf-alloc 528 + 3 + 2; controlli del fuel 16 PASS;
+  conti delle allocazioni invariati; clippy 83 avvisi come prima. Il
+  nuovo test non_tail_recursion_is_bounded_by_stack_not_by_steps fallisce
+  col limite di 32 passi in entrambi i profili. Livelli di (+ 1 (d ...))
+  da 29 a 287 in release e da 29 a 36 in debug; nessuna delle 14 forme
+  misurate scende sotto il limite vecchio. (d 1000000) da
+  EvalDepthExceeded su 1 MiB in release (regge fino a 560 KiB) e su 2 MiB
+  in debug (fino a 1664 KiB); in debug su 1 MiB va in overflow, come col
+  limite vecchio. Tempi A/B: cicli del valutatore entro l'1%. Dopo il
+  secondo commit: CI in locale con esito 0, test 528 + 3 + 2 e con
+  perf-alloc 530 + 3 + 2, fuel 16 PASS, clippy invariato; con budget
+  48 MiB (deep 1000) torna 1000 in entrambi i profili; il test di spawn
+  va in overflow se spawn non dimensiona il thread. Budget 6 MiB su
+  8 MiB: 3387 livelli in release, 152 in debug. Tempi contro il passo 1,
+  otto giri alternati: cicli del valutatore da 0.994 a 1.017.
+parti rinviate: MAX_READ_DEPTH; fuel per istanza e VM annidate; quote di
+  memoria; riserva del cleanup; contratto col branch interfaccia, che
+  decide se tenere eval_stack_budget nel LispContext. MAX_EVAL_DEPTH non
+  esiste piu: lo citano ancora la nota di RISP-22 sul trampolino e la
+  riga INT-2 dell'Appendice A.
+
 PROMPT BREVE
 Progetta quote e budget per istanza senza implementare la facciata: distingui
 TLS, VM annidate, cleanup, spawn, dimensioni e profondita. Nessun vincolo
 dell'editor. Proponi il contratto da condividere col branch interfaccia.
+Aggiornamento: la profondita si misura sullo stack nativo e l'ospite la
+configura con LispContext::eval_stack_budget (default 512 KiB release e
+1.5 MiB debug); restano gli altri punti del contratto.
 
 
 RISP-28 - Definire risultato e ciclo di vita di spawn
@@ -1241,7 +1474,7 @@ reimplementare la facciata nel main e non modificare branch o repository.
 
 RISP-32 - Ottimizzazioni soltanto dopo misure stabili
 ------------------------------------------------------------------------------
-Stato: FUTURO | Priorita: P3 | Impatto: medio
+Stato: PARZIALE | Priorita: P3 | Impatto: medio
 Riferimenti precedenti: todo performance; ottimizzazioni rinviate dall'utente
 Dipendenze: nessuna
 
@@ -1266,11 +1499,25 @@ La singola ottimizzazione ha misure di tempo e allocazioni confrontabili, non
 solo fuel. Non e accettata una regressione generalizzata nascosta dal
 miglioramento di una metrica.
 
+Esito
+stato: parziale
+commit applicato: "string primitives borrow their string arguments" (serie
+  del passo 1; hash da annotare dopo l'applicazione)
+verifiche eseguite (19/12/2026, Rust 1.99.0): A/B come in doc/performance.md,
+  A benedetto e B no, quattro giri A, B, A, B. Tempi B/A: string-join 0.61,
+  concat 0.94, string= 0.95; split-string e format restano nel rumore.
+  Allocazioni di string-join da 70 a 5, di concat da 6 a 3. Nessuna
+  regressione misurata e nessuna riga del fuel cambiata; tabelle nel
+  messaggio del commit. cargo test: 524 passati.
+parti rinviate: substring e gli altri hotspot, uno per volta
+
 PROMPT BREVE
 Ottimizza un solo hotspot nelle stringhe, iniziando dalle copie di
 expect_string. Mantieni semantica e API; misura A/B con tempi e allocazioni
 separati, senza PERF_BLESS su B. Riporta anche regressioni, non solo
 allocazioni risparmiate.
+Aggiornamento: le copie di expect_string sono tolte; il prossimo hotspot
+e substring, che costruisce un Vec<char> completo.
 
 
 RISP-33 - Contenere la crescita dell’interner dei simboli

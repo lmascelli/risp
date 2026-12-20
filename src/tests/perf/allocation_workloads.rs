@@ -1,7 +1,7 @@
 //! Allocation windows complementing the destruction-only measurements.
 use super::allocations::{Counts, measure};
 use super::report::{Report, Row};
-use super::suite::Bench;
+use super::suite::{Bench, alist, string_workloads};
 use crate::{LispExp, Parser, set_remaining};
 use std::hint::black_box;
 
@@ -76,6 +76,46 @@ pub(super) fn run(report: &mut Report) {
         "one prepared user-function call",
         counts,
     ));
+
+    let strings = Bench::new();
+    for (key, label, ast, expected) in string_workloads(&strings) {
+        set_remaining(u32::MAX);
+        drop(strings.run(&ast));
+        set_remaining(u32::MAX);
+        let (value, counts) = measure(|| black_box(strings.run(black_box(&ast))));
+        assert_eq!(value, expected, "{key}");
+        measured.extend(rows(&format!("string-{key}"), label, counts));
+    }
+
+    let alists = Bench::new();
+    alists.env.set_variable(
+        "perf-symbol-alist".into(),
+        alist(20, |i| LispExp::symbol(format!("k{i}"))),
+    );
+    alists.env.set_variable(
+        "perf-number-alist".into(),
+        alist(4_096, |i| LispExp::number(i as f64)),
+    );
+    for (key, label, source) in [
+        (
+            "assq-hit-20",
+            "assq, key in the last of 20 entries",
+            "(assq 'k19 perf-symbol-alist)",
+        ),
+        (
+            "assoc-miss-4096",
+            "assoc, missing key over 4,096 entries",
+            "(assoc -1 perf-number-alist)",
+        ),
+    ] {
+        let ast = alists.parse(source);
+        set_remaining(u32::MAX);
+        drop(alists.run(&ast));
+        set_remaining(u32::MAX);
+        let (value, counts) = measure(|| black_box(alists.run(black_box(&ast))));
+        assert_eq!(value.is_nil(), key.ends_with("4096"), "{key}");
+        measured.extend(rows(key, label, counts));
+    }
 
     report.section(
         "OPERATION ALLOCATIONS",

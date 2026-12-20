@@ -58,7 +58,7 @@ fn primitive_read<T: LispContext>(
     exact_arity(args, 1)?;
     let text = expect_string(&args[0])?;
     charge(ctx, text.len())?;
-    let mut parser = Parser::for_data(&text);
+    let mut parser = Parser::for_data(text);
     let value = parser.next().map_err(|error| reader_condition(&error))?;
     match parser.next::<T>() {
         Err(ParserError::VoidExp) => Ok(value),

@@ -1,0 +1,112 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Toolchain fissata: la stessa con cui rsedit compila i rilasci. Si
+  # aggiorna insieme a quella di rsedit, in un commit a parte.
+  RUSTUP_TOOLCHAIN: "1.99.0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Check e test
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+
+      # --locked in ogni passo: Cargo.lock è versionato e la CI non lo
+      # aggiorna mai. Il build normale deve restare senza avvisi.
+      - name: Check
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo check --locked
+
+      # Test unitari, di integrazione e doctest; debug per asserzioni e
+      # overflow, release per il codice che gira nell'editor.
+      - name: Test (debug)
+        run: cargo test --locked
+
+      - name: Test (release)
+        run: cargo test --locked --release
+
+      # Qui falliscono solo i controlli esatti: conti del fuel, linearità
+      # e risultati. I tempi non sono un gate: finiscono nei report.
+      - name: Controlli del fuel
+        env:
+          PERF_MACHINE: github-actions
+          PERF_OUTPUT_DIR: perf-results
+        run: >-
+          cargo test --locked --release
+          tests::perf::interpreter_performance_suite
+          -- --ignored --exact --test-threads=1
+
+      # Binario strumentato, compilato a parte: conta le allocazioni e non
+      # serve per i tempi.
+      - name: Test con perf-alloc
+        run: cargo test --locked --features perf-alloc
+
+      - name: Conti delle allocazioni
+        env:
+          PERF_MACHINE: github-actions
+          PERF_OUTPUT_DIR: perf-results
+        run: >-
+          cargo test --locked --release --features perf-alloc
+          tests::perf::interpreter_allocation_suite
+          -- --ignored --exact --test-threads=1
+
+      - name: Upload performance reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: performance-reports
+          path: perf-results
+          if-no-files-found: ignore
+          retention-days: 14
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal \
+            --component clippy,rustfmt
+
+      # Gli avvisi preesistenti restano visibili nel log e non fanno fallire
+      # il job; lo fanno i lint che clippy nega di suo. Nessun allow globale.
+      - name: Clippy
+        run: cargo clippy --locked --all-targets
+
+      # Il codice non è ancora formattato con rustfmt: le differenze si
+      # vedono nel log e in un avviso, senza bloccare. Il riordino della
+      # formattazione andrà in un commit a parte.
+      - name: Rustfmt (informativo)
+        run: |
+          if ! cargo fmt --check; then
+            echo "::warning title=rustfmt::differenze di formattazione preesistenti, vedi il log di questo passo"
+          fi

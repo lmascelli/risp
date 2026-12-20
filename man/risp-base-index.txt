@@ -15,7 +15,7 @@ DESCRIPTION
     parameters; native signatures are in their documentation strings.
     In rsedit, C-h f on a function name opens its help.
 
-    There are 112 base function names, including aliases, and 28 special
+    There are 114 base function names, including aliases, and 28 special
     form names in this version. Native functions supplied by an embedding
     application are not included.
 
@@ -76,10 +76,10 @@ SEQUENCES AND ASSOCIATION LISTS
         sort                      stable ordered copy of a proper list or
                                   vector, using a strict two-argument predicate
         member                    find an equal element and return a list tail
-        memq                      currently the same search as member
+        memq                      find an eq element and return a list tail
         assoc                     find an association by a structurally equal
                                   key
-        assq                      currently the same search as assoc
+        assq                      find an association by an eq key
         mapcar                    call a function on list or vector
                                   elements; collect results
         mapc                      call for effects; return the input
@@ -188,8 +188,8 @@ QUOTING AND TEMPLATES
         backquote                 construct a template, evaluating unquotes
 
 CONDITIONALS AND EVALUATION ORDER
-        if                        choose between a true branch and a false
-                                  branch
+        if                        choose the true branch, or run the else
+                                  forms in order
         cond                      evaluate the body of the first true clause
         when                      evaluate a body when its condition is true
         unless                    evaluate a body when its condition is false
@@ -252,8 +252,8 @@ ARGUMENTS AND VALUES
     is a read error; digits followed by letters, as in 1+ or 1e3x, make a
     symbol. String positions and lengths count
     Unicode scalar values, not bytes or grapheme clusters. Sequence indices
-    start at zero. Vectors and maps have literal syntax; the base library
-    does not register functions named vector or make-hash-table.
+    start at zero. Vectors and maps have literal syntax, and vector and
+    make-map build them; there is no make-hash-table.
 
 CURRENT BEHAVIOR
     This page describes Risp, rather than promising Emacs Lisp compatibility.
@@ -262,14 +262,16 @@ CURRENT BEHAVIOR
     values compare by identity; native primitives use their function address.
     equal compares data structurally and closures by identity.
 
-    memq and assq currently use structural comparison, just as member and
-    assoc do. member and memq build a new list tail rather than returning
-    the original tail by identity.
+    memq and assq compare with eq, member and assoc with equal: two equal
+    but distinct lists or strings are found only by member and assoc.
+    member and memq return the original tail, eq to the cdr where it
+    starts; assoc and assq return the matching entry itself.
 
     add-to-list accepts additional elements, not an Emacs-style APPEND
-    flag. The named-list update functions currently write their result in
-    the calling environment; account for this when calling them in a
-    nested lexical scope.
+    flag. The named-list update functions replace the nearest visible
+    binding of the name and return the symbol; a name that is unbound or
+    not a list is an error. An element already in the list, or repeated in
+    the same call, is added once; elements are compared with equal.
 
     Vectors and maps are never changed in place: vector-set, map-insert
     and map-delete return a new value and leave their argument as it was.
@@ -315,10 +317,12 @@ CURRENT BEHAVIOR
     null instead of nil, and a vector for an array. Quote them in vector
     literals, as in '[t false null], since vector elements are evaluated.
 
-    backquote handles proper syntax lists and vectors. Dotted templates,
-    maps and nested backquote levels are not fully expanded. The reader's
-    comma and comma-at spell unquote and unquote-splicing inside templates;
-    they are not independently registered functions.
+    backquote expands lists, dotted lists, vectors and the values of maps.
+    Nested backquotes count levels: an unquote is evaluated only at the
+    level of its own backquote. A comma-at splice is allowed only as a list
+    element. The reader's comma and comma-at spell unquote and
+    unquote-splicing inside templates; they are not independently
+    registered functions.
 
     A fiber yields only where the evaluator can retain a continuation.
     Unsupported positions signal YieldNotAllowed; condition-case does not
@@ -344,4 +348,4 @@ SEE ALSO
     (all-functions), (all-macros), (all-variables)
 
 SOURCE
-    Primitive inventory and behavior reviewed against Risp f1bac0c.
+    Primitive inventory and behavior reviewed against Risp 2935dd6.

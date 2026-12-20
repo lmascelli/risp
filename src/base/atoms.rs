@@ -24,7 +24,7 @@ fn primitive_make_atom<T: LispContext>(
 
 const DEREF_DOC: &str = "(deref ATOM): Return the current value stored in ATOM.\n\n\
                  Example:\n\
-                 (setq counter (atom 0))\n\
+                 (setq counter (make-atom 0))\n\
                  (deref counter) => 0";
 
 fn primitive_deref<T: LispContext>(
@@ -50,7 +50,7 @@ fn primitive_deref<T: LispContext>(
 const RESET_DOC: &str = "(reset ATOM NEWVAL): Set ATOM's stored value to NEWVAL and \
                  return NEWVAL.\n\n\
                  Example:\n\
-                 (setq counter (atom 0))\n\
+                 (setq counter (make-atom 0))\n\
                  (reset counter 42) => 42\n\
                  (deref counter)    => 42";
 

@@ -33,6 +33,23 @@ pub trait LispContext: Clone + PartialEq + std::fmt::Debug + Send + Sync + 'stat
     /// No matching end call is made. The default does nothing.
     fn begin_thread_evaluation(&self) {}
 
+    /// Return the native stack, in bytes, that nested evaluation may use on the
+    /// current thread, counted from its outermost evaluation step.
+    ///
+    /// A step that would start beyond it fails with
+    /// [`EvalError::EvalDepthExceeded`]; tail calls do not nest, so they do not
+    /// count. The outermost step on a thread reads the budget, which then holds
+    /// for every evaluation nested in it, whatever its context. Leave room below
+    /// the thread's stack for the host's frames and the deepest step: 512 KiB is
+    /// enough. A thread started by `spawn` gets a stack of this budget plus 2 MiB.
+    ///
+    /// A level of plain recursion takes about 2 KB of stack in a release build
+    /// and 40 KB in a debug build. The default, 512 KiB in release and 1.5 MiB
+    /// in debug, fits a 1 MiB stack in release and a 2 MiB stack in debug.
+    fn eval_stack_budget(&self) -> usize {
+        crate::eval::DEFAULT_EVAL_STACK_BUDGET
+    }
+
     /// Record a direct evaluator call, labeled with its name or `<lambda>`.
     ///
     /// Successful and suspended calls pop their frame; failed calls leave it for

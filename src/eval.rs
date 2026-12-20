@@ -8,11 +8,21 @@ use super::{
 use crate::base::resolve_function;
 use std::{cell::Cell, collections::HashMap, sync::Arc};
 
-/// Maximum number of simultaneously active evaluation steps.
+/// Default of [`LispContext::eval_stack_budget`].
 ///
-/// Tail calls do not accumulate steps because they use the trampoline.
-/// This limit protects recursive evaluation on the native stack.
-const MAX_EVAL_DEPTH: usize = 32;
+/// A step takes about 2 KB of stack in a release build and about 40 KB in a
+/// debug build, hence the larger debug budget. Each leaves 512 KiB for the
+/// host's frames and the deepest step: a release build fits the 1 MiB main
+/// thread of Windows, a debug build the 2 MiB that Rust gives a new thread.
+pub(crate) const DEFAULT_EVAL_STACK_BUDGET: usize = if cfg!(debug_assertions) {
+    1536 * 1024
+} else {
+    512 * 1024
+};
+
+/// Stack that a thread started by `spawn` gets beyond the budget: the size
+/// Rust gives a new thread, for the host's frames and the deepest step.
+const SPAWN_STACK_RESERVE: usize = 2 * 1024 * 1024;
 
 enum EvalStep<T: LispContext> {
     Done(LispExp<T>),
@@ -26,16 +36,26 @@ thread_local! {
     static YIELD_PERMITTED: Cell<bool> = const { Cell::new(false) };
 
     static EVAL_DEPTH: Cell<usize> = const { Cell::new(0) };
+
+    /// Stack position of the outermost active step, set when it starts.
+    static EVAL_STACK_BASE: Cell<usize> = const { Cell::new(0) };
+
+    /// Budget the outermost active step read from its context.
+    static EVAL_STACK_BUDGET: Cell<usize> = const { Cell::new(0) };
 }
 
 struct EvalDepthGuard;
 
 impl EvalDepthGuard {
-    fn enter<T: LispContext>() -> Result<Self, EvalError<T>> {
+    fn enter<T: LispContext>(ctx: &T) -> Result<Self, EvalError<T>> {
+        let here = stack_position();
         EVAL_DEPTH.with(|depth| {
             let current = depth.get();
 
-            if current >= MAX_EVAL_DEPTH {
+            if current == 0 {
+                EVAL_STACK_BASE.set(here);
+                EVAL_STACK_BUDGET.set(ctx.eval_stack_budget());
+            } else if EVAL_STACK_BASE.get().abs_diff(here) > EVAL_STACK_BUDGET.get() {
                 return Err(EvalError::EvalDepthExceeded);
             }
 
@@ -43,6 +63,12 @@ impl EvalDepthGuard {
             Ok(Self)
         })
     }
+}
+
+/// Current position on the native stack: the address of a local.
+fn stack_position() -> usize {
+    let marker = 0u8;
+    std::hint::black_box(std::ptr::from_ref(&marker)).addr()
 }
 
 impl Drop for EvalDepthGuard {
@@ -127,6 +153,10 @@ fn note_error_origin<T: LispContext>(exp: &LispExp<T>, error: &EvalError<T>, ctx
 /// Suspended calls have already popped their frame and are skipped.
 #[cold]
 #[inline(never)]
+#[expect(
+    dead_code,
+    reason = "kept for the reserved `LispContext::note_call_site` hook, which the evaluator does not call yet"
+)]
 fn note_call_site<T: LispContext>(form: &Arc<LispVec<T>>, error: &EvalError<T>, ctx: &T) {
     if let EvalError::Yielded { .. } = error {
         return;
@@ -143,7 +173,7 @@ fn eval_step<T: LispContext>(
     ctx: &T,
 ) -> Result<EvalStep<T>, EvalError<T>> {
     let permitted = take_yield_permission();
-    let _depth = EvalDepthGuard::enter::<T>()?;
+    let _depth = EvalDepthGuard::enter(ctx)?;
     let step = eval_step_permitted(exp, env, ctx, permitted);
 
     // A tail call continues the same statement, so its yield permission carries over.
@@ -497,7 +527,9 @@ fn eval_special_form_or_call_step<T: LispContext>(
                 let lambda_clone = lambda_data.clone();
                 let mut thread_ctx = ctx.clone();
 
-                let handle = std::thread::spawn(move || {
+                let stack = ctx.eval_stack_budget().saturating_add(SPAWN_STACK_RESERVE);
+                let builder = std::thread::Builder::new().stack_size(stack);
+                let spawned = builder.spawn(move || {
                     thread_ctx.begin_thread_evaluation();
                     let thread_frame = Env::new_child(&lambda_clone.env);
                     let mut ret = LispExp::nil();
@@ -516,6 +548,9 @@ fn eval_special_form_or_call_step<T: LispContext>(
 
                     return Ok(ret);
                 });
+                // Detached: nothing joins the thread or reads its result yet
+                // (RISP-28, the lifecycle of `spawn`).
+                let _detached = spawned.expect("failed to spawn thread");
 
                 Ok(EvalStep::Done(LispExp::form(vec![])))
             } else {

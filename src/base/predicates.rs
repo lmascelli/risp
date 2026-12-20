@@ -39,10 +39,10 @@ pub(super) fn is_eq<T: LispContext>(a: &LispExp<T>, b: &LispExp<T>) -> bool {
 
 const EQ_DOC: &str = "(eq A B): Return t if A and B are the same object, nil otherwise.\n\n\
                  A number, a symbol and nil are compared by value; Native primitives compare \
-                 by their implementation function address. everything else is compared by \
-                 identity, so two lists with the same elements are not `eq' unless they are the \
-                 same list. Sharing a tail is not enough either. `equal' is the structural \
-                 comparison.\n\n\
+                 by their implementation function address. Everything else is compared by \
+                 identity, so two strings or lists with the same contents are not `eq' unless \
+                 they are the same object. Sharing a tail is not enough either. `equal' is the \
+                 structural comparison.\n\n\
                  Example:\n\
                  (eq 'a 'a)         => t\n\
                  (eq '(1) '(1))     => nil\n\

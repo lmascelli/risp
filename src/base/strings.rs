@@ -54,7 +54,7 @@ fn primitive_concat<T: LispContext>(
 ) -> Result<LispExp<T>, EvalError<T>> {
     let mut result = String::new();
     for arg in args {
-        result.push_str(&expect_string(arg)?);
+        result.push_str(expect_string(arg)?);
     }
     Ok(LispExp::string(result))
 }
@@ -86,12 +86,12 @@ fn primitive_string_join<T: LispContext>(
     let items = expect_list_or_vector(&args[0], ctx)?;
     let separator = match args.get(1) {
         Some(separator) if !separator.is_nil() => expect_string(separator)?,
-        _ => String::new(),
+        _ => "",
     };
     let parts = items
         .iter()
         .map(expect_string)
-        .collect::<Result<Vec<String>, _>>()?;
+        .collect::<Result<Vec<&str>, _>>()?;
     // The size is known before anything is copied: one allocation, and a
     // separator repeated past what memory can hold is an error, as in
     // `make-string', not an abort.
@@ -112,7 +112,7 @@ fn primitive_string_join<T: LispContext>(
     })?;
     for (index, part) in parts.iter().enumerate() {
         if index > 0 {
-            joined.push_str(&separator);
+            joined.push_str(separator);
         }
         joined.push_str(part);
     }
@@ -312,7 +312,7 @@ fn primitive_intern<T: LispContext>(
     _ctx: &T,
 ) -> Result<LispExp<T>, EvalError<T>> {
     exact_arity(args, 1)?;
-    Ok(LispExp::symbol(expect_string(&args[0])?))
+    Ok(LispExp::symbol(expect_string(&args[0])?.to_owned()))
 }
 
 const SPLIT_STRING_DOC: &str = "(split-string STRING &optional SEPARATORS): Split STRING into \
@@ -342,7 +342,7 @@ fn primitive_split_string<T: LispContext>(
         if sep.is_empty() {
             s.chars().map(|c| LispExp::string(c.to_string())).collect()
         } else {
-            s.split(sep.as_str())
+            s.split(sep)
                 .map(|p| LispExp::string(p.to_string()))
                 .collect()
         }
@@ -382,7 +382,7 @@ fn trimmed<T: LispContext>(
     trim: fn(&str) -> &str,
 ) -> Result<LispExp<T>, EvalError<T>> {
     exact_arity(args, 1)?;
-    Ok(LispExp::string(trim(&expect_string(&args[0])?).to_string()))
+    Ok(LispExp::string(trim(expect_string(&args[0])?).to_string()))
 }
 
 fn primitive_string_trim<T: LispContext>(

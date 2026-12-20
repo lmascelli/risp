@@ -176,9 +176,10 @@ fn is_list_value<T: LispContext>(exp: &LispExp<T>) -> bool {
     matches!(exp, LispExp::Cons(_)) || exp.is_nil()
 }
 
-fn expect_string<T: LispContext>(exp: &LispExp<T>) -> Result<String, EvalError<T>> {
+/// Borrow a string argument's text; a caller that keeps it copies it.
+fn expect_string<T: LispContext>(exp: &LispExp<T>) -> Result<&str, EvalError<T>> {
     if let LispExp::String(s) = exp {
-        Ok((**s).clone())
+        Ok(s.as_str())
     } else {
         Err(EvalError::WrongArgumentType {
             expected: "String".into(),
@@ -288,21 +289,34 @@ pub(crate) fn resolve_function<T: LispContext>(
     Ok(target)
 }
 
+/// Return the first entry of an association list whose car matches the key.
+///
+/// Walks the cells in place, as `find_member` does, charging one fuel unit per
+/// entry visited rather than copying the list first. Entries that are not cons
+/// cells are skipped, and a dotted tail is not an entry.
 fn find_assoc<T: LispContext>(
     args: &[LispExp<T>],
     ctx: &T,
     matches: impl Fn(&LispExp<T>, &LispExp<T>) -> bool,
 ) -> Result<LispExp<T>, EvalError<T>> {
     exact_arity(args, 2)?;
-    let list = expect_list(&args[1], ctx)?;
-    for entry in list {
-        let key = match &entry {
-            LispExp::Cons(cell) => Some(cell.car.clone()),
-            _ => None,
+    if !is_list_value(&args[1]) {
+        return Err(EvalError::WrongArgumentType {
+            expected: "List".into(),
+            got: args[1].clone(),
+        });
+    }
+    let mut tail = &args[1];
+    while let LispExp::Cons(cell) = tail {
+        charge(ctx, 1)?;
+        let hit = match &cell.car {
+            LispExp::Cons(entry) => matches(&entry.car, &args[0]),
+            _ => false,
         };
-        if key.as_ref().is_some_and(|key| matches(key, &args[0])) {
-            return Ok(entry);
+        if hit {
+            return Ok(cell.car.clone());
         }
+        tail = &cell.cdr;
     }
     Ok(LispExp::nil())
 }

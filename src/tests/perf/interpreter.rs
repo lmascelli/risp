@@ -13,6 +13,7 @@ pub(super) fn cost(report: &mut Report) {
     eval_core(report);
     calls(report);
     list_primitives(report);
+    association_lists(report);
 }
 
 fn eval_core(report: &mut Report) {
@@ -218,6 +219,80 @@ fn list_primitives(report: &mut Report) {
             format!(
                 "`{name}` charges {cost:.2} units per element walked -- a list-walking \
                  primitive must be priced by length, or the budget bounds steps, not work"
+            ),
+        );
+    }
+}
+
+fn association_lists(report: &mut Report) {
+    // Built entry by entry in front of the lookup, as the list walks above are,
+    // and differenced against the same construction alone.
+    let walk = |src: &'static str| -> Scaling {
+        let bench = Bench::new();
+        Scaling::measure(&bench, N, move |n| {
+            format!(
+                "(setq alist nil) (setq i 0) \
+                 (while (< i {n}) (setq alist (cons (cons i i) alist)) (setq i (+ i 1)))"
+            ) + " "
+                + src
+        })
+    };
+    let build_only = walk("nil");
+    let assq = walk("(assq -1 alist)");
+    let assoc = walk("(assoc -1 alist)");
+    let per_entry = |s: &Scaling| s.per_unit() - build_only.per_unit();
+
+    report.section(
+        "ASSOCIATION LISTS",
+        "Lookups for a key that is not there, so every entry is visited. As for the\n\
+         list walks, the charge must follow the entries visited: a lookup priced as\n\
+         one step would let the budget bound steps rather than work.",
+        vec![
+            scaling_row(
+                "alist/build",
+                "build only (control)",
+                &build_only,
+                "units/entry",
+            ),
+            scaling_row(
+                "alist/assq",
+                "build + (assq .. alist)",
+                &assq,
+                "units/entry",
+            ),
+            scaling_row(
+                "alist/assoc",
+                "build + (assoc .. alist)",
+                &assoc,
+                "units/entry",
+            ),
+            Row::new(
+                "alist/assq-walk",
+                "  (assq .. alist) alone",
+                per_entry(&assq),
+                format!("{:.3}", per_entry(&assq)),
+                "units per entry visited",
+            ),
+            Row::new(
+                "alist/assoc-walk",
+                "  (assoc .. alist) alone",
+                per_entry(&assoc),
+                format!("{:.3}", per_entry(&assoc)),
+                "units per entry visited",
+            ),
+        ],
+    );
+
+    linear(report, "(assq KEY ALIST)", &assq);
+    linear(report, "(assoc KEY ALIST)", &assoc);
+
+    for (name, cost) in [("assq", per_entry(&assq)), ("assoc", per_entry(&assoc))] {
+        report.verdict(
+            cost >= 0.9,
+            format!("{name} charges per entry"),
+            format!(
+                "`{name}` charges {cost:.2} units per entry visited -- a lookup must be \
+                 priced by the entries it walks, or the budget bounds steps, not work"
             ),
         );
     }

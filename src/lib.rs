@@ -34,6 +34,10 @@
 //! in [`LispContext::begin_thread_evaluation`]. Native functions must charge
 //! their own potentially expensive work. Fuel does not impose a wall-clock timeout.
 //!
+//! Non-tail nesting is bounded by native stack rather than fuel: a step that
+//! would start beyond [`LispContext::eval_stack_budget`] fails with
+//! [`EvalError::EvalDepthExceeded`].
+//!
 mod context;
 mod environment;
 mod error;
@@ -75,6 +79,7 @@ pub use handshake::bootstrap_vm;
 
 #[cfg(test)]
 use parser::Token;
+#[cfg(test)]
 mod tests;
 
 /// Plain-text index of the base functions and evaluator special forms.

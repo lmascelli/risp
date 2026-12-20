@@ -8,9 +8,9 @@ on a benchmark framework or external profiler is required.
 
 | Report | Measurements | Meaning |
 | --- | --- | --- |
-| `performance-cost.txt` | Evaluator, calls, list primitives at N/2N/4N | Exact fuel accounting; not CPU time or actual algorithmic complexity |
-| `performance-timing.txt` | Parse only, AST release, combined parse/release; evaluator loops/calls/macros/tail calls; scope lookup; prepared list operations; equality; formatting; destruction | Real elapsed time, with explicitly documented fixture boundaries |
-| `performance-allocations.txt` | Destruction, list construction, warmed parsing, comparison, formatting, user-function call | Successful Rust allocator requests on the calling thread, measured separately from time |
+| `performance-cost.txt` | Evaluator, calls, list primitives and association lists at N/2N/4N | Exact fuel accounting; not CPU time or actual algorithmic complexity |
+| `performance-timing.txt` | Parse only, AST release, combined parse/release; evaluator loops, calls with one and three arguments, `let`, macros, tail calls; the deepest non-tail recursion; scope lookup; prepared list operations; association-list lookups; string primitives; equality; formatting; destruction | Real elapsed time, with explicitly documented fixture boundaries |
+| `performance-allocations.txt` | Destruction, list construction, warmed parsing, comparison, formatting, user-function call, string primitives, association-list lookups | Successful Rust allocator requests on the calling thread, measured separately from time |
 
 Destruction cases cover scalar-only cons, four-cell lists, long flat lists,
 vectors/maps, nested `car` chains, mixed depth-24 chains, branching containers
@@ -36,6 +36,12 @@ Equality inputs use distinct allocations except where sharing is the workload.
 Early and late mismatches are separate. Formatting includes output allocation,
 but excludes output validation and destruction. List reverse includes output
 construction; its output is retained until after timing.
+
+String and association-list workloads bind their arguments before the
+interval and check their results after it. The recursion-depth row is a
+count, not a time: the deepest `(perf-deep N)` that returns, found by
+doubling N and then bisecting. It changes only with the depth guard or the
+evaluator's use of the stack.
 
 ## Apply the same suite to A and B
 
