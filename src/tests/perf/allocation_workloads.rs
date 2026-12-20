@@ -134,8 +134,12 @@ mod tests {
     #[test]
     fn setq_of_bound_variables_allocates_nothing() {
         let bench = Bench::new();
-        bench.env.set_variable("perf-a".into(), LispExp::number(0.0));
-        bench.env.set_variable("perf-b".into(), LispExp::number(0.0));
+        bench
+            .env
+            .set_variable("perf-a".into(), LispExp::number(0.0));
+        bench
+            .env
+            .set_variable("perf-b".into(), LispExp::number(0.0));
         let ast = bench.parse("(setq perf-a 1 perf-b perf-a)");
         set_remaining(u32::MAX);
         drop(bench.run(&ast));
@@ -143,5 +147,29 @@ mod tests {
         let (value, counts) = measure(|| black_box(bench.run(black_box(&ast))));
         assert_eq!(value, LispExp::number(1.0));
         assert_eq!(counts.allocs + counts.reallocs, 0, "{counts:?}");
+    }
+
+    #[test]
+    fn numeric_comparisons_allocate_nothing() {
+        let bench = Bench::new();
+        let args = [
+            LispExp::number(1.0),
+            LispExp::number(2.0),
+            LispExp::number(2.0),
+        ];
+        let comparisons = ["=", "<", ">", "<=", ">="].map(|name| {
+            let Some(LispExp::Primitive { pointer, .. }) = bench.env.get_function(name) else {
+                panic!("{name} is not a primitive");
+            };
+            // Warm the interned t and nil the results share.
+            drop(pointer(&args, bench.env.clone(), &bench.ctx));
+            (name, pointer)
+        });
+        for (name, pointer) in comparisons {
+            let (value, counts) =
+                measure(|| black_box(pointer(black_box(&args), bench.env.clone(), &bench.ctx)));
+            assert!(value.is_ok(), "{name}");
+            assert_eq!(counts.allocs + counts.reallocs, 0, "{name}: {counts:?}");
+        }
     }
 }

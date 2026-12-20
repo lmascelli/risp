@@ -1505,11 +1505,13 @@ miglioramento di una metrica.
 Esito
 stato: parziale
 commit applicato: 8dee5f5, che riunisce i commit del passo 1 e di RI-1;
-  qui "string primitives borrow their string arguments". Poi "setq
-  assigns a bound variable without allocating" (hash da annotare dopo
-  l'applicazione): setq prende il nome in prestito dalla forma e parte dal
-  nil in cache, invece di copiare il nome e internare "nil" a ogni
-  chiamata.
+  qui "string primitives borrow their string arguments". Poi cdaeb9b,
+  che riunisce "setq assigns a bound variable without allocating" e
+  l'annotazione di 8dee5f5: setq prende il nome in prestito dalla forma e
+  parte dal nil in cache, invece di copiare il nome e internare "nil" a
+  ogni chiamata. Poi "numeric comparisons check their arguments without
+  collecting them" (hash da annotare dopo l'applicazione): =, <, >, <= e
+  >= confrontano in un solo passaggio, senza il Vec dei numeri.
 verifiche eseguite (19/12/2026, Rust 1.99.0): A/B come in doc/performance.md,
   A benedetto e B no, quattro giri A, B, A, B. Tempi B/A: string-join 0.61,
   concat 0.94, string= 0.95; split-string e format restano nel rumore.
@@ -1529,12 +1531,22 @@ verifiche eseguite (19/12/2026, Rust 1.99.0): A/B come in doc/performance.md,
   Il nuovo test setq_of_bound_variables_allocates_nothing (perf-alloc)
   conta 0 allocazioni, 4 col codice vecchio. Passi della CI in locale con
   esito 0: test 529 + 3 + 2, con perf-alloc 532 + 3 + 2; clippy invariato.
+  Per i confronti (20/12/2026, Rust 1.99.0): callgrind come sopra, da 94 a 160
+  istruzioni in meno per iterazione nei cicli con un confronto, inline da 4481
+  a 4321; allocazioni per iterazione inline da 3 a 2. Otto giri alternati A,
+  B: cicli del valutatore da 0.97 a 1.00 (inline 0.98), con intervalli A e B
+  sovrapposti, quindi nel rumore. Nessuna riga del fuel o delle allocazioni
+  cambiata. Il nuovo test numeric_comparisons_allocate_nothing (perf-alloc)
+  conta 0 allocazioni, una col codice vecchio. CI in locale con esito 0: test
+  530 + 3 + 2, con perf-alloc 534 + 3 + 2; clippy invariato; rustfmt torna
+  alle 111 differenze preesistenti, perche il test di setq in cdaeb9b ne
+  aggiungeva una.
 parti rinviate: substring e gli altri hotspot, uno per volta. Nel ciclo
   inline, dopo setq: l'hash SipHash delle ricerche nell'ambiente fa il 17%
-  delle istruzioni, ma cambiarlo tocca i campi pubblici di Env; restano un
-  Vec per gli argomenti di ogni chiamata e uno in compare_chain. Il match
-  sui nomi delle forme speciali pesa meno del 2%: confrontare puntatori di
-  simboli internati non vale il cambio.
+  delle istruzioni, ma cambiarlo tocca i campi pubblici di Env; resta il Vec
+  degli argomenti di ogni chiamata: tenerli sullo stack allargherebbe i frame
+  del valutatore. Il match sui nomi delle forme speciali pesa meno del 2%:
+  confrontare puntatori di simboli internati non vale il cambio.
 
 PROMPT BREVE
 Ottimizza un solo hotspot nelle stringhe, iniziando dalle copie di

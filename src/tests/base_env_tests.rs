@@ -385,6 +385,37 @@ mod tests {
         assert_eq!(eval_ok("(= 1 1 2)"), LispExp::nil());
     }
 
+    #[test]
+    fn numeric_comparisons_check_every_argument_even_after_a_false_pair() {
+        for source in [
+            "(= 1 2 \"x\")",
+            "(< 2 1 \"x\")",
+            "(> 1 2 \"x\")",
+            "(<= 2 1 \"x\")",
+            "(>= 1 2 \"x\")",
+        ] {
+            assert_eq!(
+                eval_err(source),
+                EvalError::WrongArgumentType {
+                    expected: "Number".into(),
+                    got: LispExp::string("x".into()),
+                },
+                "{source}"
+            );
+        }
+        for op in ["=", "<", ">", "<=", ">="] {
+            assert_eq!(eval_ok(&format!("({op} 7)")), LispExp::t(), "{op}");
+            assert_eq!(
+                eval_err(&format!("({op})")),
+                EvalError::WrongNumberOfArguments {
+                    expected: 1,
+                    got: 0
+                },
+                "{op}"
+            );
+        }
+    }
+
     // Strings: negative substring indices, format directives
 
     #[test]

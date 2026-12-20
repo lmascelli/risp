@@ -350,11 +350,16 @@ fn compare_chain<T: LispContext>(
     op: fn(f64, f64) -> bool,
 ) -> Result<LispExp<T>, EvalError<T>> {
     some_arguments(args)?;
-    let mut numbers = Vec::with_capacity(args.len());
-    for arg in args {
-        numbers.push(expect_number(arg)?);
+    // One pass, without collecting the numbers: an argument that is not a
+    // number is an error even after a pair that already fails.
+    let mut previous = expect_number(&args[0])?;
+    let mut holds = true;
+    for arg in &args[1..] {
+        let current = expect_number(arg)?;
+        holds = holds && op(previous, current);
+        previous = current;
     }
-    Ok(LispExp::boolean(numbers.windows(2).all(|w| op(w[0], w[1]))))
+    Ok(LispExp::boolean(holds))
 }
 
 // Submodules must follow the macros they use because `macro_rules!` has textual scope.

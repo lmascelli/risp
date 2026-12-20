@@ -14,19 +14,7 @@ fn primitive_compare<T: LispContext>(
     _env: Arc<Env<T>>,
     _ctx: &T,
 ) -> Result<LispExp<T>, EvalError<T>> {
-    some_arguments(args)?;
-    let mut numbers = Vec::with_capacity(args.len());
-    for arg in args {
-        if let LispExp::Number(n) = arg {
-            numbers.push(*n);
-        } else {
-            return Err(EvalError::WrongArgumentType {
-                expected: "Number".into(),
-                got: arg.clone(),
-            });
-        }
-    }
-    Ok(LispExp::boolean(numbers.windows(2).all(|w| w[0] == w[1])))
+    compare_chain(args, |a, b| a == b)
 }
 
 const LT_DOC: &str = "(< NUMBER &rest NUMBERS): Return t if the arguments are in \
