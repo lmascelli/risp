@@ -155,4 +155,18 @@ mod tests {
 
         assert_eq!(final_count, 10);
     }
+
+    #[test]
+    fn spawn_returns_the_canonical_nil() {
+        let (env, mut ctx) = setup_thread_env();
+        let result = eval_script(
+            "(setq h (spawn (lambda () 1)))
+             (list (eq h nil) (equal h nil) (null h) (prin1-to-string h))",
+            env,
+            &mut ctx,
+        );
+        let (env, mut ctx) = setup_thread_env();
+        let expected = eval_script("'(t t t \"nil\")", env, &mut ctx);
+        assert_eq!(result, expected);
+    }
 }

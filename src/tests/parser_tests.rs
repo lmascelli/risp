@@ -530,7 +530,43 @@ mod test {
         let mut parser = Parser::new("'");
         let res: Result<LispExp<()>, ParserError> = parser.next();
 
-        assert_eq!(res, Err(ParserError::VoidExp));
+        assert_eq!(res, Err(ParserError::DanglingPrefix));
+    }
+
+    #[test]
+    fn the_end_of_the_text_is_told_apart_from_an_incomplete_expression() {
+        // Nothing left to read, after whitespace or a comment: the clean end.
+        for text in ["", "  \n", "; only a comment", "1 "] {
+            let mut parser = Parser::new(text);
+            if text == "1 " {
+                assert!(parser.next::<()>().is_ok());
+            }
+            let error = parser.next::<()>().unwrap_err();
+            assert_eq!(error, ParserError::VoidExp, "{text:?}");
+            assert!(!error.is_incomplete(), "{text:?}");
+        }
+        // Text that more input could complete.
+        for (text, expected) in [
+            ("'", ParserError::DanglingPrefix),
+            ("#'", ParserError::DanglingPrefix),
+            ("`", ParserError::DanglingPrefix),
+            (",", ParserError::DanglingPrefix),
+            (",@  ; a comment", ParserError::DanglingPrefix),
+            ("(a '", ParserError::DanglingPrefix),
+            ("(a b", ParserError::UnclosedList),
+            ("[1", ParserError::UnclosedVector),
+            ("{a", ParserError::UnclosedMap),
+            ("\"abc", ParserError::UnclosedString),
+        ] {
+            let error = Parser::new(text).next::<()>().unwrap_err();
+            assert_eq!(error, expected, "{text:?}");
+            assert!(error.is_incomplete(), "{text:?}");
+        }
+        // Malformed text is not incomplete: more input cannot fix it.
+        for text in [")", "1.2.3", "(a . b c)"] {
+            let error = Parser::new(text).next::<()>().unwrap_err();
+            assert!(!error.is_incomplete(), "{text:?}: {error:?}");
+        }
     }
 
     #[test]

@@ -4,6 +4,8 @@ use super::{LispContext, LispExp, Location, SourceMap};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+/// Default limit on the containers and prefixes open at once while reading;
+/// [`LispContext::read_depth_limit`] and [`Parser::with_max_depth`] change it.
 pub(crate) const MAX_READ_DEPTH: usize = 256;
 
 /// Character lookahead with the line and column of the next character.
@@ -81,8 +83,12 @@ enum ParserLexerState {
 
 /// Lexical or structural reader failure.
 ///
-/// `VoidExp` covers both end of input and an incomplete reader prefix.
+/// `VoidExp` is the clean end of the text: nothing more to read. Text that
+/// stops inside an expression gives an error for which
+/// [`ParserError::is_incomplete`] is true, so a REPL can ask for more input.
+/// New variants may be added; match with a fallback arm.
 #[derive(Debug, PartialEq)]
+#[non_exhaustive]
 pub enum ParserError {
     /// A closing `)` has no matching opening `(`.
     UnbalancedRParen,
@@ -96,8 +102,12 @@ pub enum ParserError {
     NumberInvadidChar(char),
     /// Input ended inside a string or a string escape.
     UnclosedString,
-    /// No expression is available, including end of input or a dangling reader prefix.
+    /// The text ended, possibly after whitespace and comments, before any
+    /// further expression began.
     VoidExp,
+    /// The text ended after a reader prefix (`'`, `#'`, a backquote, `,` or
+    /// `,@`) that has no expression after it.
+    DanglingPrefix,
     /// Input ended before a list was closed.
     UnclosedList,
     /// Input ended before a vector was closed.
@@ -112,8 +122,25 @@ pub enum ParserError {
     UnexpectedToken(String),
     /// A dotted list has a missing or additional tail expression or closing delimiter.
     MalformedDottedList,
-    /// Reading would exceed the maximum of 256 nested reader frames.
+    /// Reading would exceed the limit on nested reader frames, 256 unless the
+    /// parser was built with [`Parser::with_max_depth`].
     TooDeep,
+}
+
+impl ParserError {
+    /// Whether the text ended inside an expression, so that more text could
+    /// complete it: an unclosed list, vector, map or string, or a prefix
+    /// with nothing after it. The clean end of the text is `VoidExp`.
+    pub fn is_incomplete(&self) -> bool {
+        matches!(
+            self,
+            Self::UnclosedList
+                | Self::UnclosedVector
+                | Self::UnclosedMap
+                | Self::UnclosedString
+                | Self::DanglingPrefix
+        )
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -187,7 +214,7 @@ impl<T: LispContext> ReadFrame<T> {
             Kind::List { .. } => ParserError::UnclosedList,
             Kind::Vector(_) => ParserError::UnclosedVector,
             Kind::Map { .. } => ParserError::UnclosedMap,
-            Kind::Prefix(_) => ParserError::VoidExp,
+            Kind::Prefix(_) => ParserError::DanglingPrefix,
         }
     }
 }
@@ -209,6 +236,8 @@ pub struct Parser<'source> {
     current_end: (u32, u32),
     /// Mode of a top-level expression: code, or data for [`Self::for_data`].
     root_mode: Mode,
+    /// Containers and prefixes that may be open at once; see [`Self::with_max_depth`].
+    max_depth: usize,
 }
 
 /// Convert syntax forms to proper data lists without recursive traversal.
@@ -313,7 +342,18 @@ impl<'source> Parser<'source> {
             located: None,
             current_end: (1, 1),
             root_mode: Mode::Code,
+            max_depth: MAX_READ_DEPTH,
         }
+    }
+
+    /// Set how many containers and prefixes may be open at once, 256 by
+    /// default; one more is [`ParserError::TooDeep`]. The reader keeps its
+    /// frames on the heap, so a larger limit costs memory, not native stack.
+    /// The primitives that read text (`read`, `eval-string`) take the limit
+    /// from [`LispContext::read_depth_limit`].
+    pub fn with_max_depth(mut self, max_depth: usize) -> Self {
+        self.max_depth = max_depth;
+        self
     }
 
     /// Create a reader that returns data: every list becomes cons data, as if
@@ -999,7 +1039,7 @@ impl<'source> Parser<'source> {
                 | Token::BackQuote
                 | Token::Comma
                 | Token::CommaAt => {
-                    if frames.len() >= MAX_READ_DEPTH {
+                    if frames.len() >= self.max_depth {
                         return Err(ParserError::TooDeep);
                     }
 

@@ -19,7 +19,8 @@ pub enum Unreadable<T: LispContext> {
     /// atom, fiber or thread handle; a non-finite number; or a symbol whose
     /// name the reader would split or read as something else.
     Value(LispExp<T>),
-    /// Containers are nested deeper than the reader's limit of 256 levels.
+    /// Containers are nested deeper than the reader's limit: 256 levels, or
+    /// the host's [`LispContext::read_depth_limit`] for `prin1-to-string`.
     TooDeep,
 }
 
@@ -35,6 +36,14 @@ pub enum Unreadable<T: LispContext> {
 ///
 /// [`Parser::for_data`]: crate::Parser::for_data
 pub fn write_readable<T: LispContext>(exp: &LispExp<T>) -> Result<String, Unreadable<T>> {
+    write_readable_within(exp, MAX_READ_DEPTH)
+}
+
+/// [`write_readable`] for a reader whose limit is `max_depth` containers.
+pub(crate) fn write_readable_within<T: LispContext>(
+    exp: &LispExp<T>,
+    max_depth: usize,
+) -> Result<String, Unreadable<T>> {
     let mut out = String::new();
     let mut pending = vec![Task::Value(exp, 0)];
 
@@ -56,12 +65,12 @@ pub fn write_readable<T: LispContext>(exp: &LispExp<T>) -> Result<String, Unread
         };
 
         // `depth` counts the containers around `value`; the reader refuses
-        // to open one more once 256 are open.
+        // to open one more once `max_depth` are open.
         let opens_container = matches!(
             value,
             LispExp::Cons(_) | LispExp::Vector(_) | LispExp::Map(_)
         ) || matches!(value, LispExp::Form(items) if !items.is_empty());
-        if opens_container && depth >= MAX_READ_DEPTH {
+        if opens_container && depth >= max_depth {
             return Err(Unreadable::TooDeep);
         }
 

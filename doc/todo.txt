@@ -46,16 +46,22 @@ dell'editor. Proponi il contratto da condividere col branch interfaccia.
 Aggiornamento: la profondita si misura sullo stack nativo e l'ospite la
 configura con LispContext::eval_stack_budget (default 512 KiB release e
 1.5 MiB debug); restano gli altri punti del contratto.
+Aggiornamento: anche la profondita di lettura e dell'ospite
+(read_depth_limit); fuel per istanza e quote vanno a gc-risp.
 
-RISP-28 - Definire risultato e ciclo di vita di spawn [COORDINARE]
+RISP-28 - Definire risultato e ciclo di vita di spawn [PARZIALE]
 Per INT-18 proponi prima il contratto spawn compatibile col branch interfaccia:
 nil canonico oppure handle con risultato/errore e lifecycle. Indica la patch
 minima sul main; non introdurre scheduler, join o nuove API senza accordo.
+Aggiornamento: nil canonico fatto (vedi Esito); handle, join e ciclo di
+vita restano alla riscrittura gc-risp.
 
-RISP-29 - Uniformare errori e diagnostica pubblica [COORDINARE]
+RISP-29 - Uniformare errori e diagnostica pubblica [PARZIALE]
 Progetta il contratto diagnostico sul main coordinandolo al branch: ParserError
 e gia pubblico. Distingui EOF/input incompleto, posizioni, Display/Error e
 cause oggi confuse in UncorrectFunctionDefinition. Non cambiare ancora le API.
+Aggiornamento: fatta la distinzione EOF/incompleto (vedi Esito); il resto
+va alla facciata di gc-risp.
 
 RISP-31 - Tenere il rifacimento della facciata nel branch dedicato [ALTRO BRANCH]
 Quando ti fornisco branch e commit della nuova interfaccia, confrontali con
@@ -71,11 +77,6 @@ Aggiornamento: le copie di expect_string sono tolte; il prossimo hotspot
 e substring, che costruisce un Vec<char> completo.
 Aggiornamento: substring non costruisce piu il Vec<char>; i costi rimasti
 nei cicli del valutatore toccano API (RI-3, RI-5).
-
-RISP-33 - Contenere la crescita dell’interner dei simboli [COORDINARE]
-Analizza obarray/intern in src/lispexp.rs: proponi interner globale con sweep
-oppure per VM, distinguendo chiavi trattenute, simboli vivi, nil/t ed eq fra
-thread. Coordina il modello col branch interfaccia; per ora niente codice.
 
 
 
@@ -182,12 +183,12 @@ RISP-24 [P2; RISOLTO] Decidere le regole di conversione numerica e substring
 RISP-25 [P1; COORDINARE] Progettare la raccolta dei cicli senza invalidare closure vive
 RISP-26 [P2; RISOLTO] Verificare profondita residua negli oggetti runtime
 RISP-27 [P1; PARZIALE] Definire quote e indipendenza fra VM
-RISP-28 [P2; COORDINARE] Definire risultato e ciclo di vita di spawn
-RISP-29 [P2; COORDINARE] Uniformare errori e diagnostica pubblica
+RISP-28 [P2; PARZIALE] Definire risultato e ciclo di vita di spawn
+RISP-29 [P2; PARZIALE] Uniformare errori e diagnostica pubblica
 RISP-30 [P2; RISOLTO] Definire aggiornamenti atomici degli atom
 RISP-31 [P2; ALTRO BRANCH] Tenere il rifacimento della facciata nel branch dedicato
 RISP-32 [P3; PARZIALE] Ottimizzazioni soltanto dopo misure stabili
-RISP-33 [P2; COORDINARE] Contenere la crescita dell’interner dei simboli
+RISP-33 [P2; RISOLTO] Contenere la crescita dell’interner dei simboli
 
 SCHEDE DETTAGLIATE
 ==============================================================================
@@ -671,7 +672,7 @@ aggiornamento (20/12/2026): #' e ?a decisi. #'X si legge (function X),
   con la nuova forma speciale function: una (lambda ...) diventa una
   chiusura sull'ambiente corrente, ogni altro argomento e restituito come
   dato, come fa quote. Un # seguito da altro e ?a restano simboli. Commit
-  (hash da annotare dopo l'applicazione), qui "#' reads as (function X)".
+  bd03716, che riunisce risp-decisioni; qui "#' reads as (function X)".
   Verifiche (Rust 1.99.0): cargo test 562 + 3 + 2, 9 ignorati; nuovi
   sharp_quote_reads_as_function, sharp_quote_is_a_prefix_only_after_a_
   lone_sharp e sharp_quote_names_a_function_or_makes_a_closure.
@@ -961,8 +962,8 @@ parti rinviate: nessuna in questa scheda. Un confronto con equal costa
   un'unita qualunque sia la profondita degli elementi, come in member e
   assoc: renderlo proporzionale chiede un equal che addebita, da
   progettare a parte.
-aggiornamento (20/12/2026): deciso e fatto, commit (hash da annotare
-  dopo l'applicazione), qui "equal is paid per node, strings per byte".
+aggiornamento (20/12/2026): deciso e fatto, commit bd03716, che riunisce
+  risp-decisioni; qui "equal is paid per node, strings per byte".
   equal costa un'unita per coppia di nodi confrontati, pagata durante il
   confronto (LispExp::equal_visiting, lo stesso ciclo iterativo di ==);
   member, assoc e le primitive che usano charged_contains pagano cosi
@@ -1270,9 +1271,9 @@ verifiche eseguite (19/12/2026, Rust 1.99.0): ogni passo del workflow
   con esito success, ogni passo compreso.
 parti rinviate: pulizia della formattazione e degli avvisi di clippy, in
   commit separati; non hanno una scheda
-aggiornamento (20/12/2026): formattazione fatta in "cargo fmt over the
-  whole repository" (hash da annotare dopo l'applicazione), un commit di
-  sola formattazione: cargo test 558 + 3 + 2 prima e dopo. Poi "ci:
+aggiornamento (20/12/2026): formattazione fatta in bd03716, che
+  riunisce risp-decisioni; qui "cargo fmt over the whole repository", un
+  commit di sola formattazione: cargo test 558 + 3 + 2 prima e dopo. Poi "ci:
   rustfmt is a gate": il passo Rustfmt del job Lint esegue cargo fmt
   --check e fallisce alla prima differenza. Restano gli avvisi di clippy,
   36 nella libreria e 76 con i test, visibili e non bloccanti.
@@ -1313,8 +1314,8 @@ patch di una singola funzione.
 
 Esito
 stato: risolto
-commit applicato: "string-to-number and substring follow the chosen
-  contracts" (hash da annotare dopo l'applicazione).
+commit applicato: bd03716, che riunisce risp-decisioni; qui
+  "string-to-number and substring follow the chosen contracts".
 contratto scelto (20/12/2026): string-to-number legge con il lexer del
   lettore (read_number in src/parser.rs): solo i numeri finiti che il
   lettore leggerebbe, con spazi intorno; ogni altro testo vale 0,
@@ -1408,8 +1409,8 @@ comportamento delle cons.
 
 Esito
 stato: risolto
-commit applicato: "atoms, closures and scopes are freed without
-  recursion" (hash da annotare dopo l'applicazione); le riproduzioni
+commit applicato: bd03716, che riunisce risp-decisioni; qui "atoms,
+  closures and scopes are freed without recursion"; le riproduzioni
   vengono da 9280ecd ("deep runtime chains are reproduced in protected
   children").
 soluzione: la lista di lavoro di drain in src/types.rs scende anche negli
@@ -1501,6 +1502,20 @@ parti rinviate: MAX_READ_DEPTH; fuel per istanza e VM annidate; quote di
   decide se tenere eval_stack_budget nel LispContext. MAX_EVAL_DEPTH non
   esiste piu: lo citano ancora la nota di RISP-22 sul trampolino e la
   riga INT-2 dell'Appendice A.
+aggiornamento (20/12/2026): MAX_READ_DEPTH fatto, commit (hash da
+  annotare dopo l'applicazione), qui "the host sets the read depth
+  limit". LispContext::read_depth_limit, default 256, vale per read,
+  eval-string ed eval-string-safe, che costruiscono il lettore con il
+  nuovo Parser::with_max_depth; prin1-to-string e readablep rifiutano i
+  valori piu profondi dello stesso limite, cosi cio che scrivono si
+  rilegge. Il lettore tiene i frame sullo heap: un limite alto costa
+  memoria, non stack. Verifiche (Rust 1.99.0): nuovi test
+  the_host_sets_the_read_depth_limit (1000 livelli letti e riscritti con
+  limite 1000, rifiutati con 256 e 999; limiti 2-5 per read,
+  eval-string e readablep) e a_parser_takes_its_own_depth_limit. Il
+  fuel per istanza, le quote di memoria, la riserva del cleanup e le VM
+  annidate vanno alla riscrittura gc-risp, che ha una struttura Runtime
+  dove spostare anche i due limiti.
 
 PROMPT BREVE
 Progetta quote e budget per istanza senza implementare la facciata: distingui
@@ -1509,11 +1524,13 @@ dell'editor. Proponi il contratto da condividere col branch interfaccia.
 Aggiornamento: la profondita si misura sullo stack nativo e l'ospite la
 configura con LispContext::eval_stack_budget (default 512 KiB release e
 1.5 MiB debug); restano gli altri punti del contratto.
+Aggiornamento: anche la profondita di lettura e dell'ospite
+(read_depth_limit); fuel per istanza e quote vanno a gc-risp.
 
 
 RISP-28 - Definire risultato e ciclo di vita di spawn
 ------------------------------------------------------------------------------
-Stato: COORDINARE | Priorita: P2 | Impatto: alto
+Stato: PARZIALE | Priorita: P2 | Impatto: alto
 Riferimenti precedenti: INT-18; contratto con l'host
 Dipendenze: nessuna
 
@@ -1538,16 +1555,35 @@ Criteri di completamento
 La scelta tra fire-and-forget e handle e esplicita. Le responsabilita di host
 e interprete sono definite; identita del valore e fine del task sono coerenti.
 
+Esito
+stato: parziale
+commit applicato: "spawn returns the canonical nil" (hash da annotare
+  dopo l'applicazione).
+contratto scelto (20/12/2026): sul main spawn e fire-and-forget e
+  restituisce il nil canonico: (eq h nil), (equal h nil) e (null h)
+  valgono t; prima equal dava nil perche il valore era una Form vuota.
+  Un thread che il sistema rifiuta ora e un RuntimeMessage "spawn: ..."
+  e non un panic dell'host. Handle con risultato, errore e join,
+  cancellazione e numero dei task restano alla riscrittura gc-risp, che
+  sostituira il main: ThreadHandle resta senza un percorso che lo crei.
+verifiche eseguite (20/12/2026, Rust 1.99.0): nuovo test
+  spawn_returns_the_canonical_nil in thread_tests.rs, che col codice
+  vecchio fallisce ((t nil t "nil") invece di (t t t "nil")). cargo test
+  579 + 3 + 2. Suite completa nella verifica finale della serie.
+parti rinviate: handle, join e ciclo di vita, in gc-risp (RISP-31)
+
 PROMPT BREVE
 Per INT-18 proponi prima il contratto spawn compatibile col branch
 interfaccia: nil canonico oppure handle con risultato/errore e lifecycle.
 Indica la patch minima sul main; non introdurre scheduler, join o nuove API
 senza accordo.
+Aggiornamento: nil canonico fatto (vedi Esito); handle, join e ciclo di
+vita restano alla riscrittura gc-risp.
 
 
 RISP-29 - Uniformare errori e diagnostica pubblica
 ------------------------------------------------------------------------------
-Stato: COORDINARE | Priorita: P2 | Impatto: alto
+Stato: PARZIALE | Priorita: P2 | Impatto: alto
 Riferimenti precedenti: INT-20; todo parser/diagnostica
 Dipendenze: nessuna
 
@@ -1573,11 +1609,37 @@ La proposta copre parsing, valutazione, errori host, EOF/input incompleto e
 pulizia del backtrace, con esempi per un crate consumer. L'export di
 ParserError non viene reimplementato.
 
+Esito
+stato: parziale
+commit applicato: "the reader tells the end of the text from an
+  incomplete expression" (hash da annotare dopo l'applicazione).
+fatto (20/12/2026): un prefisso senza espressione alla fine del testo
+  (', #', backquote, virgola, ,@, anche dentro una lista) da la nuova
+  variante DanglingPrefix; VoidExp resta solo la fine pulita, al piu dopo
+  spazi e commenti. ParserError::is_incomplete() e vera per le quattro
+  Unclosed* e per DanglingPrefix: una REPL chiede un'altra riga. read
+  traduce le incomplete in end-of-file; (read "1 '") ora segnala
+  invalid-read-syntax invece di restituire 1. L'enum e #[non_exhaustive],
+  nello stesso cambiamento. Le match di rsedit (loader.rs e session.rs)
+  hanno gia un ramo di riserva; un file che finisce con un ' isolato,
+  prima caricato in silenzio, ora e un errore di sintassi.
+verifiche eseguite (20/12/2026, Rust 1.99.0): nuovo test
+  the_end_of_the_text_is_told_apart_from_an_incomplete_expression (4 fini
+  pulite, 10 testi incompleti, 3 malformati); test_quote_at_eof si
+  aspetta DanglingPrefix; read_signals_invalid_read_syntax_... copre
+  "1 '". cargo test 580 + 3 + 2. Suite completa nella verifica finale
+  della serie.
+parti rinviate: posizioni strutturate degli errori del lettore, un tipo
+  d'errore pubblico unico e le cause confuse in
+  UncorrectFunctionDefinition, alla facciata di gc-risp (RISP-31).
+
 PROMPT BREVE
 Progetta il contratto diagnostico sul main coordinandolo al branch:
 ParserError e gia pubblico. Distingui EOF/input incompleto, posizioni,
 Display/Error e cause oggi confuse in UncorrectFunctionDefinition. Non
 cambiare ancora le API.
+Aggiornamento: fatta la distinzione EOF/incompleto (vedi Esito); il resto
+va alla facciata di gc-risp.
 
 
 RISP-30 - Definire aggiornamenti atomici degli atom
@@ -1609,8 +1671,8 @@ del vecchio valore resta fuori dal lock.
 
 Esito
 stato: risolto
-commit applicato: "compare-and-set and swap update atoms atomically"
-  (hash da annotare dopo l'applicazione).
+commit applicato: bd03716, che riunisce risp-decisioni; qui
+  "compare-and-set and swap update atoms atomically".
 contratto scelto (20/12/2026): (compare-and-set ATOM OLD NEW) confronta
   con eq sotto il lock di scrittura, sostituisce solo se uguale e
   restituisce t o nil; nessun codice Lisp sotto il lock. (swap ATOM F
@@ -1780,7 +1842,7 @@ nei cicli del valutatore toccano API (RI-3, RI-5).
 
 RISP-33 - Contenere la crescita dell’interner dei simboli
 ------------------------------------------------------------------------------
-Stato: COORDINARE | Priorita: P2 | Impatto: alto
+Stato: RISOLTO | Priorita: P2 | Impatto: alto
 Riferimenti precedenti: todo: durata e limiti dell’interner
 Dipendenze: nessuna
 
@@ -1805,7 +1867,30 @@ Esiste un contratto della durata e una verifica con molti nomi unici; i nomi
 ancora usati restano validi. Chiusura di una VM e recupero delle entry globali
 hanno responsabilita esplicite.
 
-PROMPT BREVE
+Esito
+stato: risolto
+commit applicato: "the obarray drops names nobody uses" (hash da
+  annotare dopo l'applicazione).
+contratto scelto (20/12/2026): i simboli appartengono al processo, non
+  alla VM: la tabella resta globale, eq fra thread e fra VM non cambia,
+  nil e t restano nelle loro OnceLock. Quando la tabella raggiunge
+  sweep_at nomi, l'inserimento di un nome nuovo toglie quelli il cui Arc
+  ha un solo proprietario, la tabella; poi sweep_at diventa il doppio dei
+  rimasti, almeno 1024, come per il SourceMap. Sotto il lock di
+  scrittura il conto non puo risalire. eq sui simboli confronta i nomi,
+  quindi un nome internato di nuovo dopo la pulizia e un'altra
+  allocazione ma lo stesso simbolo; proprieta e legami sono indicizzati
+  per nome e non ne risentono. La chiusura di una VM non ha compiti qui.
+verifiche eseguite (20/12/2026, Rust 1.99.0): nuovi test in
+  symbol_tests.rs: 50000 nomi creati e lasciati subito, la tabella ne
+  tiene meno di 50000 e un nome tenuto vivo resta lo stesso Arc dopo le
+  pulizie; un programma che con dotimes interna 30000 nomi non li
+  accumula, e un simbolo tenuto in una variabile resta eq a se stesso.
+  Senza pulizia la tabella li terrebbe tutti. cargo test debug e
+  release 582 + 3 + 2. Suite completa nella verifica finale della serie.
+parti rinviate: nessuna
+
+PROMPT BREVE (NON PIU DA ESEGUIRE)
 Analizza obarray/intern in src/lispexp.rs: proponi interner globale con sweep
 oppure per VM, distinguendo chiavi trattenute, simboli vivi, nil/t ed eq fra
 thread. Coordina il modello col branch interfaccia; per ora niente codice.
@@ -1834,7 +1919,8 @@ INT-4: ampiamente corretto: visita iterativa di cons/Form/Vector/Map,
        Il main contiene regressioni dedicate. Atomi, chiusure e ambienti
        si liberano senza ricorsione da RISP-26.
 INT-5: correzione presente: dolist/dotimes consumano fuel per iterazione.
-INT-6: aperto, architetturale -> RISP-25; interner -> RISP-33; quote -> RISP-27.
+INT-6: aperto, architetturale -> RISP-25; interner risolto (RISP-33);
+       quote -> RISP-27.
 INT-7: correzione presente per eq/eql anche su Lambda, Primitive, Native,
        Atom, Fiber e ThreadHandle. I limiti di identita dei puntatori
        funzione Rust non sono risolti da questo confronto.
@@ -1852,9 +1938,9 @@ INT-15: aperto -> RISP-04/05/18. Firma &rest intenzionale e documentata;
         non trasformarla automaticamente nella firma Emacs.
 INT-16: aperto -> RISP-06/07.
 INT-17: da separare in contratto linguistico -> RISP-24, con RISP-11.
-INT-18: aperto -> RISP-28. Il main restituisce ancora Form vuota.
+INT-18: parziale -> RISP-28. spawn restituisce il nil canonico.
 INT-19: aperto -> RISP-17. Un Env figlio da solo non basta per setq.
-INT-20: aperto -> RISP-29; messaggi locali bootstrap nel RISP-17.
+INT-20: parziale -> RISP-29, EOF e incompleto distinti; bootstrap: RISP-17.
 INT-21: risolto -> RISP-30 (compare-and-set e swap); esempi -> RISP-22.
 INT-22: parziale: parametri delle lambda protetti; altri binding -> RISP-03.
 INT-23: correzione presente: function-doc restituisce nil sul caso residuale.

@@ -1,7 +1,8 @@
 //! Reading data without evaluating it, and writing it back readably. Both
 //! directions charge one fuel unit per byte of text.
 use super::*;
-use crate::{ParserError, Unreadable, write_readable};
+use crate::printer::write_readable_within;
+use crate::{ParserError, Unreadable};
 
 /// Signal CONDITION with the reader's error as a one-string data list.
 fn read_error<T: LispContext>(condition: &str, error: &ParserError) -> EvalError<T> {
@@ -15,11 +16,9 @@ fn read_error<T: LispContext>(condition: &str, error: &ParserError) -> EvalError
 /// `end-of-file`, anything else malformed is `invalid-read-syntax`.
 fn reader_condition<T: LispContext>(error: &ParserError) -> EvalError<T> {
     match error {
-        ParserError::VoidExp
-        | ParserError::UnclosedList
-        | ParserError::UnclosedVector
-        | ParserError::UnclosedMap
-        | ParserError::UnclosedString => read_error("end-of-file", error),
+        error if error.is_incomplete() || *error == ParserError::VoidExp => {
+            read_error("end-of-file", error)
+        }
         other => read_error("invalid-read-syntax", other),
     }
 }
@@ -58,7 +57,7 @@ fn primitive_read<T: LispContext>(
     exact_arity(args, 1)?;
     let text = expect_string(&args[0])?;
     charge(ctx, text.len())?;
-    let mut parser = Parser::for_data(text);
+    let mut parser = Parser::for_data(text).with_max_depth(ctx.read_depth_limit());
     let value = parser.next().map_err(|error| reader_condition(&error))?;
     match parser.next::<T>() {
         Err(ParserError::VoidExp) => Ok(value),
@@ -90,7 +89,8 @@ fn primitive_prin1_to_string<T: LispContext>(
     ctx: &T,
 ) -> Result<LispExp<T>, EvalError<T>> {
     exact_arity(args, 1)?;
-    let text = write_readable(&args[0]).map_err(|why| unreadable(why, &args[0]))?;
+    let text = write_readable_within(&args[0], ctx.read_depth_limit())
+        .map_err(|why| unreadable(why, &args[0]))?;
     charge(ctx, text.len())?;
     Ok(LispExp::string(text))
 }
@@ -109,7 +109,7 @@ fn primitive_readablep<T: LispContext>(
     ctx: &T,
 ) -> Result<LispExp<T>, EvalError<T>> {
     exact_arity(args, 1)?;
-    match write_readable(&args[0]) {
+    match write_readable_within(&args[0], ctx.read_depth_limit()) {
         Ok(text) => {
             charge(ctx, text.len())?;
             Ok(LispExp::string(text))

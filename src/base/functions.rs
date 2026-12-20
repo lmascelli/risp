@@ -70,7 +70,7 @@ fn primitive_eval_string<T: LispContext>(
         })
     } else {
         if let LispExp::String(source) = &args[0] {
-            let mut parser = Parser::new(source);
+            let mut parser = Parser::new(source).with_max_depth(ctx.read_depth_limit());
             match parser.next() {
                 Ok(ast) => eval(&ast, env.clone(), ctx),
                 Err(parse_error) => Err(EvalError::RuntimeMessage(format!(
@@ -114,7 +114,7 @@ fn primitive_eval_string_safe<T: LispContext>(
     } else if let LispExp::String(source) = &args[0] {
         // The error is returned as data, so discard frames left by the failed evaluation.
         let depth_before = ctx.call_frame_depth();
-        let mut parser = Parser::new(source);
+        let mut parser = Parser::new(source).with_max_depth(ctx.read_depth_limit());
         let result = match parser.next() {
             Ok(ast) => eval(&ast, env.clone(), ctx),
             Err(parse_error) => Err(EvalError::RuntimeMessage(format!(

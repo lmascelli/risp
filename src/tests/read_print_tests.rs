@@ -310,6 +310,9 @@ mod tests {
             ("{1 2}", r#"("InvalidMapKey")"#),
             ("1 2", r#"("UnexpectedToken(\"a second value\")")"#),
             ("(a) b", r#"("UnexpectedToken(\"a second value\")")"#),
+            // A prefix after the value is the start of a second one, not
+            // the end of the text.
+            ("1 '", r#"("DanglingPrefix")"#),
         ] {
             let (symbol, got) = signal_of(&format!("(read {source:?})"));
             assert_eq!(
@@ -521,6 +524,93 @@ mod tests {
         assert_eq!(
             Parser::for_data("(a").next::<()>(),
             Err(ParserError::UnclosedList)
+        );
+    }
+
+    /// A host that sets its own read depth limit.
+    #[derive(Clone, Debug, PartialEq)]
+    struct ReadLimit(usize);
+
+    impl LispContext for ReadLimit {
+        fn read_depth_limit(&self) -> usize {
+            self.0
+        }
+    }
+
+    fn eval_with_limit(
+        limit: usize,
+        source: &str,
+    ) -> Result<LispExp<ReadLimit>, EvalError<ReadLimit>> {
+        let env = Env::new_root();
+        setup_base_env(env.clone());
+        let ast = Parser::new(source)
+            .next()
+            .expect("failed to parse test script");
+        eval(&ast, env, &ReadLimit(limit))
+    }
+
+    fn nested_text(depth: usize) -> String {
+        format!("{}a{}", "(".repeat(depth), ")".repeat(depth))
+    }
+
+    #[test]
+    fn the_host_sets_the_read_depth_limit() {
+        let deep = nested_text(1000);
+        // The default refuses 1000 levels; a host that allows 1000 reads
+        // them, and prin1-to-string writes them back.
+        let read = format!("(read {deep:?})");
+        assert!(matches!(
+            eval_with_limit(256, &read),
+            Err(EvalError::Signal { .. })
+        ));
+        let round = format!("(equal (read {deep:?}) (read (prin1-to-string (read {deep:?}))))");
+        assert_eq!(eval_with_limit(1000, &round), Ok(LispExp::t()));
+        // One level past the limit is refused, by the reader and the printer.
+        assert!(matches!(
+            eval_with_limit(999, &read),
+            Err(EvalError::Signal { .. })
+        ));
+        // A lower limit holds for read, eval-string and readablep alike.
+        assert!(matches!(
+            eval_with_limit(4, "(read \"(((((a)))))\")"),
+            Err(EvalError::Signal { .. })
+        ));
+        assert_eq!(
+            eval_with_limit(5, "(car (car (car (car (car (read \"(((((a)))))\"))))))"),
+            Ok(LispExp::symbol("a".into()))
+        );
+        assert!(matches!(
+            eval_with_limit(2, "(eval-string \"(list (list (list 1)))\")"),
+            Err(EvalError::RuntimeMessage(_))
+        ));
+        assert_eq!(
+            eval_with_limit(2, "(readablep (list (list (list 1))))"),
+            Ok(LispExp::nil())
+        );
+        assert!(matches!(
+            eval_with_limit(3, "(readablep (list (list (list 1))))"),
+            Ok(LispExp::String(_))
+        ));
+    }
+
+    #[test]
+    fn a_parser_takes_its_own_depth_limit() {
+        assert_eq!(
+            Parser::new(&nested_text(300))
+                .with_max_depth(300)
+                .next::<()>()
+                .map(|_| ()),
+            Ok(())
+        );
+        assert_eq!(
+            Parser::new(&nested_text(301))
+                .with_max_depth(300)
+                .next::<()>(),
+            Err(ParserError::TooDeep)
+        );
+        assert_eq!(
+            Parser::new("((a))").with_max_depth(1).next::<()>(),
+            Err(ParserError::TooDeep)
         );
     }
 }

@@ -444,8 +444,10 @@ legati: il valutatore li riconosce prima di cercare la variabile (@smistamento).
 == L'obarray
 
 L'obarray è la tabella dei nomi dei simboli: `intern(nome)` restituisce
-l'#emph[unico] `Arc<String>` per quel nome, così due simboli con lo stesso nome
-sono lo stesso puntatore e `eq` sui simboli è un confronto di puntatori.
+l'#emph[unico] `Arc<String>` per quel nome, così due simboli vivi con lo stesso
+nome sono lo stesso puntatore e non occupano due volte la memoria. `eq` sui
+simboli confronta comunque i nomi (`Arc` lo fa partendo dal puntatore): non
+dipende dall'identità dell'allocazione.
 
 #estratto("lispexp.rs")[
 ```rust
@@ -455,7 +457,12 @@ pub fn intern(name: String) -> Arc<String> {
         return found.clone();
     }
     // solo la prima volta che un nome compare: il lock di scrittura
-    obarray().write().unwrap()
+    let mut table = obarray().write().unwrap();
+    if table.names.len() >= table.sweep_at && !table.names.contains_key(&name) {
+        table.names.retain(|_, held| Arc::strong_count(held) > 1);
+        table.sweep_at = (table.names.len() * 2).max(OBARRAY_MIN_SWEEP);
+    }
+    table.names
         .entry(name.clone())
         .or_insert_with(|| Arc::new(name))
         .clone()
@@ -472,6 +479,19 @@ scrittura, `entry(...).or_insert_with` gestisce anche il caso in cui un altro
 thread abbia inserito lo stesso nome tra il rilascio del lock di lettura e
 l'acquisizione di quello di scrittura: vince il primo, e tutti ricevono il suo
 `Arc`.
+
+Un nome che nessun valore usa più non resta nella tabella per sempre: quando la
+tabella raggiunge `sweep_at` nomi, l'inserimento di un nome nuovo toglie prima
+quelli il cui `Arc` ha un solo proprietario, la tabella stessa. Sotto il lock
+di scrittura nessuno può prenderne un riferimento nuovo, quindi il conto non
+può risalire durante il controllo. Poi la soglia diventa il doppio dei nomi
+rimasti, almeno 1024: come per il `SourceMap`, il costo delle pulizie si
+distribuisce sugli inserimenti. Un programma che genera molti simboli unici
+non fa quindi crescere la tabella oltre il doppio di quelli vivi. Un nome
+internato di nuovo dopo la pulizia è un'altra allocazione, ma lo stesso
+simbolo; le proprietà e i legami stanno nelle tabelle degli ambienti, con il
+nome come chiave, e non ne risentono. `nil` e `t` restano nelle loro
+`OnceLock` e non vengono mai tolti #rapporto("RISP-33").
 
 == Uguaglianza <uguaglianza>
 
@@ -516,7 +536,7 @@ su cui la seconda si appoggia.
   [`"ab"` e `"ab"` lette separatamente], [`nil`], [`t`],
   [`(list 1 2)` e `(list 1 2)`], [`nil`], [`t`],
   [`x` e `x`, con `x` una lista], [`t`], [`t`],
-  [il valore di `(spawn …)` e `nil`], [`t`], [`nil`: una forma vuota e il simbolo `nil` sono varianti diverse #rapporto("INT-18")],
+  [una forma vuota costruita in Rust (`LispExp::form(vec![])`) e `nil`], [`t`], [`nil`: la forma vuota e il simbolo `nil` sono varianti diverse #rapporto("INT-18")],
 )
 
 == Stampa
@@ -756,7 +776,9 @@ che collaborano: un #emph[lexer] a stati, che legge un carattere alla volta e
 produce #emph[token], e un #emph[parser] che legge i token e costruisce le
 espressioni con una pila esplicita di frame, senza ricorsione in Rust: un testo
 molto annidato non consuma lo stack, e oltre `MAX_READ_DEPTH` = 256 frame
-aperti la lettura si ferma con `TooDeep`. Entrambe stanno in `parser.rs`, nella struttura
+aperti la lettura si ferma con `TooDeep`. Il limite si cambia con
+`Parser::with_max_depth`; l'host lo sceglie per le primitive che leggono con
+`LispContext::read_depth_limit` (@contratto). Entrambe stanno in `parser.rs`, nella struttura
 `Parser`.
 
 == L'interfaccia
@@ -987,10 +1009,18 @@ successiva, che restituirà `VoidExp`.
   [`NumberParseError(testo)`], [Il testo di un numero ha un valore fuori scala per un `f64` (`1e309`), o un punto di troppo (`1.2.3`, `1e2.3`). Il lettore salta il resto del numero fino al delimitatore successivo, e la lettura riprende da lì.],
   [`UnexpectedToken(testo)`], [Un token fuori posto: un punto all'inizio di una lista `( . a)` o subito prima della chiusura `(a . )` dà `UnexpectedToken(".")`; una chiusura subito dopo un prefisso, `'(a ')`, dà `UnexpectedToken(")")`.],
   [`MalformedDottedList`], [Più di un elemento dopo il punto: `(a . b c)`, `(a . b . c)`.],
-  [`TooDeep`], [Più di 256 contenitori o prefissi aperti insieme (`MAX_READ_DEPTH`).],
+  [`TooDeep`], [Più contenitori o prefissi aperti insieme del limite: 256 (`MAX_READ_DEPTH`), o quello dato a `Parser::with_max_depth`.],
   [`InvalidMapKey`, `MapKeyMissingValue`], [Una chiave che non è un simbolo o una stringa; una chiave senza valore.],
-  [`VoidExp`], [Il testo è finito: non è un errore vero, è il modo in cui chi legge in un ciclo capisce di aver letto tutto.],
+  [`DanglingPrefix`], [Il testo finisce dopo un prefisso senza espressione: `'`, `#'`, #raw("`"), `,`, `,@`, anche dentro una lista (`(a '`).],
+  [`VoidExp`], [Il testo è finito, al più dopo spazi e commenti, prima che cominci un'altra espressione: non è un errore vero, è il modo in cui chi legge in un ciclo capisce di aver letto tutto.],
 )
+
+`ParserError::is_incomplete()` è vera per le quattro `Unclosed…` e per
+`DanglingPrefix`: il testo si è fermato #emph[dentro] un'espressione, e altro
+testo potrebbe completarla. Una REPL la usa per chiedere un'altra riga invece
+di segnalare un errore; `read` la traduce in `end-of-file`. L'enum è
+`#[non_exhaustive]`: chi lo esamina con `match` deve avere un ramo di riserva,
+così le varianti nuove non rompono l'host.
 
 #caution[
   I prefissi `'` e #raw("`") sono trasformati dal lettore. Una virgola dentro
@@ -1024,6 +1054,8 @@ non può (`Unreadable`). Lavora con una pila esplicita, come la stampa di
   stringa, che il lettore accetta come chiave: le mappe sono sempre scrivibili;
 - una `Form` si scrive come la lista che rappresenta e si rilegge come dati;
 - contenitori annidati oltre i 256 livelli del lettore danno `TooDeep`;
+  `prin1-to-string` e `readablep` usano invece il limite dell'host,
+  `read_depth_limit`, lo stesso con cui legge `read`;
 - lambda, primitive, funzioni native, atomi, fiber e thread non hanno
   sintassi: `Unreadable::Value` li restituisce come parte colpevole.
 
@@ -2477,7 +2509,10 @@ Il nuovo thread riceve un #emph[clone] del contesto e un ambiente figlio di
 quello della chiusura. I parametri della lambda non vengono legati: il corpo
 vede soltanto ciò che la chiusura ha catturato. Il primo errore interrompe il
 thread e finisce nella diagnostica, perché non c'è nessuno a cui restituirlo.
-`spawn` restituisce subito una forma vuota, che si stampa `()` #rapporto("INT-18").
+`spawn` restituisce subito il `nil` canonico: `(eq h nil)`, `(equal h nil)` e
+`(null h)` valgono tutti `t`. Un thread che il sistema non riesce a creare è un
+errore della chiamata, non un panic dell'host. Non c'è ancora un modo di
+attendere il thread o di leggerne il risultato #rapporto("RISP-28").
 
 #canvas(height: 4.3cm)[
   #group(0.1cm, 0.3cm, 7.1cm, 3.1cm, [thread che chiama `spawn`])
@@ -2535,6 +2570,7 @@ pub trait LispContext: Clone + PartialEq + Debug + Send + Sync + 'static {
     fn log_diagnostic(&self, msg: &str) {}
     fn begin_unwind(&self) {}
     fn begin_thread_evaluation(&self) {}
+    fn read_depth_limit(&self) -> usize { 256 }
     fn push_call_frame(&self, frame: &str) {}
     fn pop_call_frame(&self) {}
     fn call_frame_depth(&self) -> usize { 0 }
@@ -2555,6 +2591,7 @@ esistono proprio per `spawn`.
   [`log_diagnostic`], [errori nei thread di `spawn`, pulizie fallite, avvisi delle primitive], [scrive nel registro dell'editor (e nel file, se è attivo)],
   [`begin_unwind`], [prima delle pulizie di `unwind-protect`], [`grant(100 000)`],
   [`begin_thread_evaluation`], [all'inizio di uno `spawn`], [`arm_thread()`],
+  [`read_depth_limit`], [`read`, `eval-string` ed `eval-string-safe` costruiscono il lettore con `Parser::with_max_depth(limite)`; `prin1-to-string` e `readablep` rifiutano i valori più profondi, così ciò che scrivono si rilegge], [il valore predefinito, 256; il caricatore dei file costruisce il proprio `Parser` e ha lo stesso limite],
   [`push_call_frame`, `pop_call_frame`], [all'ingresso e all'uscita di una chiamata (@backtrace)], [una `Vec<String>` nel compartimento `Runtime`],
   [`call_frame_depth`, `truncate_call_frames`], [`catch`, `condition-case`, `unwind-protect`, `eval-string-safe`], [legge e accorcia la stessa `Vec`],
 )

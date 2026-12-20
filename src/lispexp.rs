@@ -12,9 +12,27 @@ use std::{
 
 /// Process-wide symbol names, interned independently of the host context.
 /// Symbol properties live in environments because they contain context-specific values.
-fn obarray() -> &'static RwLock<HashMap<String, Arc<String>>> {
-    static OBARRAY: OnceLock<RwLock<HashMap<String, Arc<String>>>> = OnceLock::new();
-    OBARRAY.get_or_init(|| RwLock::new(HashMap::new()))
+///
+/// A name that no value uses any more is dropped at the next sweep: the
+/// table keeps the only reference to it. Symbols compare by name, so a name
+/// interned again later is a new allocation but still the same symbol.
+struct Obarray {
+    names: HashMap<String, Arc<String>>,
+    /// Size at which the next insertion sweeps unused names first.
+    sweep_at: usize,
+}
+
+/// The table never sweeps below this size.
+const OBARRAY_MIN_SWEEP: usize = 1024;
+
+fn obarray() -> &'static RwLock<Obarray> {
+    static OBARRAY: OnceLock<RwLock<Obarray>> = OnceLock::new();
+    OBARRAY.get_or_init(|| {
+        RwLock::new(Obarray {
+            names: HashMap::new(),
+            sweep_at: OBARRAY_MIN_SWEEP,
+        })
+    })
 }
 
 /// Return the process-wide interned allocation for `name`.
@@ -22,16 +40,37 @@ pub fn intern(name: String) -> Arc<String> {
     if let Some(found) = obarray()
         .read()
         .expect("Failed to acquire read lock on the obarray")
+        .names
         .get(&name)
     {
         return found.clone();
     }
-    obarray()
+    let mut table = obarray()
         .write()
-        .expect("Failed to acquire write lock on the obarray")
+        .expect("Failed to acquire write lock on the obarray");
+    if table.names.len() >= table.sweep_at && !table.names.contains_key(&name) {
+        // Under the write lock nobody can take a new reference from the
+        // table, so a count of one means no value holds the name.
+        table.names.retain(|_, held| Arc::strong_count(held) > 1);
+        // Grow geometrically, as the source map does, so sweeps stay
+        // amortized over the insertions between them.
+        table.sweep_at = (table.names.len() * 2).max(OBARRAY_MIN_SWEEP);
+    }
+    table
+        .names
         .entry(name.clone())
         .or_insert_with(|| Arc::new(name))
         .clone()
+}
+
+/// Number of names in the table, for tests of its growth.
+#[cfg(test)]
+pub(crate) fn interned_count() -> usize {
+    obarray()
+        .read()
+        .expect("Failed to acquire read lock on the obarray")
+        .names
+        .len()
 }
 
 /// Cache nil's interned name to avoid locking on repeated construction.

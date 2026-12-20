@@ -38,6 +38,44 @@ mod tests {
         Arc::ptr_eq(&name_of(a), &name_of(b))
     }
 
+    // Names nobody uses are dropped (RISP-33)
+
+    #[test]
+    fn unused_names_are_swept_and_names_in_use_keep_their_object() {
+        let kept = LispExp::<()>::symbol("zzz-kept-across-sweeps".to_string());
+        let before = name_of(&kept);
+        // Fifty thousand names, each dropped at once: without sweeps the
+        // table would hold them all.
+        for i in 0..50_000 {
+            drop(LispExp::<()>::symbol(format!("zzz-churn-{i}")));
+        }
+        let count = crate::lispexp::interned_count();
+        assert!(count < 50_000, "the table kept {count} names");
+        // A name in use survives every sweep as the same object.
+        let again = LispExp::<()>::symbol("zzz-kept-across-sweeps".to_string());
+        assert!(Arc::ptr_eq(&before, &name_of(&again)));
+        assert!(same_object(&kept, &again));
+        // nil and t are cached, so they are never swept.
+        assert!(same_object(
+            &LispExp::nil(),
+            &LispExp::symbol("nil".to_string())
+        ));
+    }
+
+    #[test]
+    fn symbols_made_by_a_program_do_not_accumulate() {
+        let env = env_with_primitives();
+        let held = eval_str(
+            "(setq held (intern \"zzz-held-by-a-variable\"))
+             (dotimes (i 30000) (intern (concat \"zzz-gen-\" (number-to-string i))))
+             (eq held (intern \"zzz-held-by-a-variable\"))",
+            env,
+        );
+        assert_eq!(held, Ok(LispExp::t()));
+        let count = crate::lispexp::interned_count();
+        assert!(count < 30_000, "the table kept {count} names");
+    }
+
     // Interning is total
 
     #[test]

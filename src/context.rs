@@ -50,6 +50,20 @@ pub trait LispContext: Clone + PartialEq + std::fmt::Debug + Send + Sync + 'stat
         crate::eval::DEFAULT_EVAL_STACK_BUDGET
     }
 
+    /// How many containers and prefixes may be open at once in text read by
+    /// `read`, `eval-string` and `eval-string-safe`; 256 by default. One more
+    /// is [`crate::ParserError::TooDeep`]. `prin1-to-string` and `readablep`
+    /// refuse values nested deeper than this, so what they write reads back.
+    ///
+    /// Reading keeps its frames on the heap: a higher limit costs memory, not
+    /// native stack. Evaluating what was read stays bounded by
+    /// [`Self::eval_stack_budget`]. A host that builds its own
+    /// [`crate::Parser`] applies the limit with
+    /// [`crate::Parser::with_max_depth`].
+    fn read_depth_limit(&self) -> usize {
+        crate::parser::MAX_READ_DEPTH
+    }
+
     /// Record a direct evaluator call, labeled with its name or `<lambda>`.
     ///
     /// Successful and suspended calls pop their frame; failed calls leave it for

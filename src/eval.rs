@@ -571,10 +571,13 @@ fn eval_special_form_or_call_step<T: LispContext>(
                     return Ok(ret);
                 });
                 // Detached: nothing joins the thread or reads its result yet
-                // (RISP-28, the lifecycle of `spawn`).
-                let _detached = spawned.expect("failed to spawn thread");
+                // (RISP-28, the lifecycle of `spawn`). A thread the system
+                // refuses is an error of the call, not a panic of the host.
+                let _detached = spawned
+                    .map_err(|error| EvalError::RuntimeMessage(format!("spawn: {error}")))?;
 
-                Ok(EvalStep::Done(LispExp::form(vec![])))
+                // The canonical nil, so that eq, equal and null agree on it.
+                Ok(EvalStep::Done(LispExp::nil()))
             } else {
                 Err(EvalError::WrongArgumentType {
                     expected: "Lambda".into(),
