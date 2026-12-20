@@ -138,9 +138,10 @@ fn primitive_eval_string_safe<T: LispContext>(
 }
 
 const FUNCTION_DOC_DOC: &str = "(function-doc SYMBOL): Return the documentation string of the \
-                 function bound to SYMBOL, or \"Undocumented function\" if it \
-                 has none. Returns nil and logs a diagnostic if SYMBOL names no \
-                 function. Returns nil for a binding that is neither a lambda nor a primitive.\n\n\
+                 function bound to SYMBOL, or of the macro if SYMBOL names no \
+                 function, or \"Undocumented function\" if it has none. Returns \
+                 nil and logs a diagnostic if SYMBOL names neither. Returns nil for \
+                 a binding that is neither a lambda nor a primitive.\n\n\
                  Not a standard Elisp primitive -- the closest real \
                  Elisp equivalent is `documentation`.\n\n\
                  Example:\n\
@@ -162,7 +163,12 @@ fn primitive_function_doc<T: LispContext>(
         err
     } else {
         if let LispExp::Symbol(func_name) = &args[0] {
-            if let Some(func) = env.get_function(&func_name) {
+            // A macro is documented like a function; a function of the same
+            // name keeps its own documentation.
+            let found = env
+                .get_function(func_name)
+                .or_else(|| env.get_macro(func_name));
+            if let Some(func) = found {
                 match func {
                     LispExp::Lambda(lambda) => {
                         let doc = if let Some(doc) = &lambda.doc {

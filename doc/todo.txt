@@ -30,6 +30,8 @@ correggere, una per volta, le sezioni di architettura-interprete.typ elencate
 nell'esito della scheda.
 Aggiornamento (20/12/2026): sezioni elencate corrette; restano i rimandi
 a LET-1 nel lexer, la rilettura del resto e il PDF da rigenerare.
+Aggiornamento: tolti anche i rimandi a LET-1; restano la rilettura del
+resto e il PDF da rigenerare.
 
 RISP-24 - Decidere le regole di conversione numerica e substring [DECISIONE]
 Per INT-17 proponi una tabella breve dei contratti di string-to-number e
@@ -874,10 +876,11 @@ sospensione e completamento; errori di verifica hanno un messaggio pertinente.
 
 Esito
 stato: risolto
-commit applicato: "bootstrap verification binds nothing and finishes its
-  fiber" (hash da annotare dopo l'applicazione). Lo script di verifica
-  lega i suoi valori in un let*: l'ambiente restituito non contiene piu
-  verify-math, verify-fiber e fiber-step, ne altri nomi dello script.
+commit applicato: 9280ecd, che riunisce risp-18-liste e risp-fattibili;
+  qui "bootstrap verification binds nothing and finishes its fiber". Lo
+  script di verifica lega i suoi valori in un let*: l'ambiente restituito
+  non contiene piu verify-math, verify-fiber e fiber-step, ne altri nomi
+  dello script.
   La fiber di prova e ripresa due volte, fino al 200 finale, e
   fiber-done-p deve dare t. Un controllo fallito da RuntimeMessage col
   nome del controllo, il valore ottenuto e quello atteso, e lo stesso
@@ -930,14 +933,14 @@ esplicito.
 
 Esito
 stato: risolto
-commit applicato: "list arguments are charged as they are walked" (hash
-  da annotare dopo l'applicazione). expect_list addebita un'unita per cella
-  quando la raggiunge, prima di copiarne l'elemento: un budget che finisce
-  ferma la visita li, speso sulle celle visitate. Prima copiava tutta la
-  lista e poi addebitava la lunghezza in una volta. I vettori restano
-  addebitati per intero prima della copia: la lunghezza e nota.
-  Poi "list walks and list updates are charged as they go" (hash da
-  annotare dopo l'applicazione): reverse passa da expect_list; length,
+commit applicato: 9280ecd, che riunisce risp-18-liste e risp-fattibili;
+  qui "list arguments are charged as they are walked". expect_list addebita
+  un'unita per cella quando la raggiunge, prima di copiarne l'elemento: un
+  budget che finisce ferma la visita li, speso sulle celle visitate. Prima
+  copiava tutta la lista e poi addebitava la lunghezza in una volta. I vettori
+  restano addebitati per intero prima della copia: la lunghezza e nota.
+  Poi, nello stesso 9280ecd, "list walks and list updates are charged as
+  they go": reverse passa da expect_list; length,
   nth, elt e last addebitano ogni cella quando la raggiungono, con gli
   stessi totali di prima; add-to-list, append-to-list e remove-from-list,
   che non addebitavano nulla, pagano un'unita per cella e una per ogni
@@ -1007,11 +1010,11 @@ esaurimento.
 
 Esito
 stato: risolto
-commit applicato: "make-string is charged before it allocates" (hash da
-  annotare dopo l'applicazione). make-string addebita un'unita per
-  carattere prima di prenotare e riempire: un budget che non basta rifiuta
-  la richiesta senza allocare. charge non satura piu a u32::MAX: un
-  conteggio oltre u32 si paga in piu addebiti, quindi costa sempre tutto.
+commit applicato: 9280ecd, che riunisce risp-18-liste e risp-fattibili;
+  qui "make-string is charged before it allocates". make-string addebita
+  un'unita per carattere prima di prenotare e riempire: un budget che non
+  basta rifiuta la richiesta senza allocare. charge non satura piu a u32::MAX:
+  un conteggio oltre u32 si paga in piu addebiti, quindi costa sempre tutto.
   Una richiesta oltre isize::MAX byte e rifiutata prima dell'addebito,
   come la rifiuterebbe la prenotazione. Restano checked_mul,
   try_reserve_exact, UTF-8 e i conteggi zero o negativi. Un host senza
@@ -1066,10 +1069,10 @@ RISP-11/12 o a una decisione documentata.
 
 Esito
 stato: risolto
-commit applicato: "the reader regressions run with the suite" (hash da
-  annotare dopo l'applicazione). src/tests/mod.rs dichiara reader_tests;
-  i suoi 17 test diventano 19: 17 attivi e 2 ignorati con una ragione.
-  I quattro punti fuori posto ([1 . 2], {a .}, ". a", '.) danno
+commit applicato: 9280ecd, che riunisce risp-18-liste e risp-fattibili;
+  qui "the reader regressions run with the suite". src/tests/mod.rs dichiara
+  reader_tests; i suoi 17 test diventano 19: 17 attivi e 2 ignorati con una
+  ragione. I quattro punti fuori posto ([1 . 2], {a .}, ". a", '.) danno
   UnexpectedToken("."), il contratto attuale, al posto della variante
   UnexpectedDot che non esiste piu. Due aspettative restano scelte da
   fare e sono separate dai casi attuali, senza cambiarle: #'car letto
@@ -1084,6 +1087,11 @@ verifiche eseguite (20/12/2026, Rust 1.99.0): passi della CI in locale,
   cargo test -- --list sul modulo: 19 voci.
 parti rinviate: le due scelte del lettore, #' e ..5; i test ignorati le
   descrivono e tornano attivi togliendo #[ignore].
+aggiornamento (20/12/2026): ..5 deciso, resta un simbolo come in Emacs;
+  commit "..5 stays a symbol, as in Emacs" (hash da annotare dopo
+  l'applicazione). Il test ignorato e sostituito da uno attivo,
+  two_leading_dots_and_digits_read_as_a_symbol, che prova anche .5 come
+  numero. Resta da decidere solo #' (RISP-12, LET-5).
 
 PROMPT BREVE (NON PIU DA ESEGUIRE)
 Ripara DOC-2: inventaria reader_tests.rs e registralo in src/tests/mod.rs.
@@ -1168,8 +1176,8 @@ Esito
 stato: parziale
 commit applicato: 8dee5f5, che riunisce i commit del passo 1 e di RI-1;
   qui "doc: README, base index and docstrings follow main". Poi
-  (hash da annotare dopo l'applicazione), "the interpreter manual follows
-  main": le sezioni di doc/architettura-interprete.typ elencate qui prima.
+  9280ecd, che riunisce risp-18-liste e risp-fattibili; qui "the
+  interpreter manual follows main": le sezioni elencate qui prima.
 verifiche eseguite (19/12/2026, Rust 1.99.0): i nomi di (all-functions)
   coincidono con quelli del manuale base, 114; ogni nota di CURRENT BEHAVIOR
   provata con un programma; cargo test: 524 passati.
@@ -1193,8 +1201,12 @@ corretto (20/12/2026): percorsi src/ e rimandi a doc/todo.txt e alla sua
   budget di stack; cicli e "Dove si paga"; backquote iterativo; yield in
   condition-case; bootstrap_vm; esportazioni; strumenti comuni e
   semantiche (format, make-string, liste); differenze da Emacs; test.
-parti rinviate: i due rimandi a LET-1 nel lexer (fine dell'input), da
-  riverificare; il resto del manuale non e stato riletto riga per riga;
+aggiornamento (20/12/2026): commit "the lexer section no longer points
+  to LET-1" (hash da annotare dopo l'applicazione). La riga della fine
+  dell'input e quella di UnclosedList riverificate su lex_next_token: un
+  simbolo alla fine torna in Default e la fine non produce altri token;
+  (a e (a ;c danno UnclosedList. Tolti i due rimandi.
+parti rinviate: il resto del manuale non e stato riletto riga per riga;
   doc/architettura-interprete.pdf va rigenerato da chi lo pubblica.
 
 PROMPT BREVE
@@ -1207,6 +1219,8 @@ correggere, una per volta, le sezioni di architettura-interprete.typ elencate
 nell'esito della scheda.
 Aggiornamento (20/12/2026): sezioni elencate corrette; restano i rimandi
 a LET-1 nel lexer, la rilettura del resto e il PDF da rigenerare.
+Aggiornamento: tolti anche i rimandi a LET-1; restano la rilettura del
+resto e il PDF da rigenerare.
 
 
 RISP-23 - Aggiungere CI ripetibile senza benchmark fragili
@@ -1352,9 +1366,9 @@ comportamento delle cons.
 
 Esito
 stato: parziale
-commit applicato: (hash da annotare dopo l'applicazione), "deep runtime
-  chains are reproduced in protected children"; nessuna modifica al
-  modello di memoria, solo riproduzioni.
+commit applicato: 9280ecd, che riunisce risp-18-liste e risp-fattibili;
+  qui "deep runtime chains are reproduced in protected children"; nessuna
+  modifica al modello di memoria, solo riproduzioni.
 verifiche eseguite (20/12/2026, Rust 1.99.0): quattro casi in
   src/tests/stack_safety_tests.rs, ciascuno in un processo figlio con
   thread da 2 MiB e timeout di 10 s, come le prove INT-4 gia presenti.
@@ -1638,9 +1652,9 @@ commit applicato: 8dee5f5, che riunisce i commit del passo 1 e di RI-1;
   ogni chiamata. Poi 6c22149, che riunisce "numeric comparisons check
   their arguments without collecting them" e l'annotazione di cdaeb9b:
   =, <, >, <= e >= confrontano in un solo passaggio, senza il Vec dei
-  numeri. Poi "substring cuts by byte offsets" (hash da annotare dopo
-  l'applicazione): substring conta i caratteri senza copiarli in un
-  Vec<char> e taglia la stringa per byte, con un percorso diretto per
+  numeri. Poi 9280ecd, che riunisce risp-18-liste e risp-fattibili; qui
+  "substring cuts by byte offsets": substring conta i caratteri senza copiarli
+  in un Vec<char> e taglia la stringa per byte, con un percorso diretto per
   l'ASCII; alloca solo il risultato.
 verifiche eseguite (19/12/2026, Rust 1.99.0): A/B come in doc/performance.md,
   A benedetto e B no, quattro giri A, B, A, B. Tempi B/A: string-join 0.61,

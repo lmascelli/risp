@@ -191,9 +191,11 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "undecided (doc/todo.txt, RISP-20): ..5 reads as a symbol, as in Emacs"]
-    fn two_leading_dots_and_digits_are_not_a_number() {
-        assert!(matches!(read("..5"), Err(ParserError::NumberParseError(_))));
+    fn two_leading_dots_and_digits_read_as_a_symbol() {
+        // Chosen in doc/todo.txt, RISP-20: as in Emacs, only one leading dot
+        // starts a number.
+        assert_eq!(read("..5"), Ok(sym("..5")));
+        assert_eq!(read(".5"), Ok(LispExp::number(0.5)));
     }
 
     // Symbol delimiters.

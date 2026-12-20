@@ -192,6 +192,33 @@ mod tests {
     }
 
     #[test]
+    fn function_doc_reads_the_docstring_of_a_macro() {
+        // A macro is documented like a function; a function of the same name
+        // keeps its own documentation.
+        let env = env_with_primitives();
+        eval_in(
+            r#"(defmacro twice (x) "Evaluate X twice." (list 'progn x x))"#,
+            env.clone(),
+        );
+        eval_in("(defmacro bare (x) x)", env.clone());
+        eval_in(r#"(defmacro both (x) "The macro." x)"#, env.clone());
+        eval_in(r#"(defun both () "The function." 1)"#, env.clone());
+        assert_eq!(
+            text(&eval_in("(function-doc 'twice)", env.clone())),
+            "Evaluate X twice."
+        );
+        assert_eq!(
+            text(&eval_in("(function-doc 'bare)", env.clone())),
+            "Undocumented function"
+        );
+        assert_eq!(
+            text(&eval_in("(function-doc 'both)", env.clone())),
+            "The function."
+        );
+        assert_eq!(eval_in("(function-doc 'no-such-name)", env), LispExp::nil());
+    }
+
+    #[test]
     fn variable_doc_wants_a_symbol() {
         let failed = eval_str(r#"(variable-doc "fill-column")"#, env_with_primitives());
         assert!(

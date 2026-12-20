@@ -159,6 +159,7 @@ BINDINGS AND DOCUMENTATION
                                   binding
         symbol-value              the visible value of a symbol
         function-doc              the documentation of a named function
+                                  or macro
         variable-doc              the documentation property of a variable
         function-arglist          a Lisp function's parameter names and
                                   markers

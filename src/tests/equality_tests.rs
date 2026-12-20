@@ -1,7 +1,10 @@
 #[cfg(test)]
 mod tests {
-    use crate::LispExp;
-    use std::collections::HashMap;
+    use crate::{LispExp, SharedThreadHandle};
+    use std::{
+        collections::HashMap,
+        sync::{Arc, RwLock},
+    };
 
     fn nested_list(depth: usize, leaf: f64) -> LispExp<()> {
         let mut value = LispExp::number(leaf);
@@ -95,5 +98,20 @@ mod tests {
         let cons = LispExp::<()>::cons(LispExp::number(f64::NAN), LispExp::nil());
 
         assert!(cons == cons.clone());
+    }
+
+    #[test]
+    fn a_thread_handle_is_equal_to_itself_as_it_is_eq() {
+        // equal is never weaker than eq: the same handle is equal, another
+        // handle is not.
+        let handle = |value: f64| {
+            LispExp::<()>::ThreadHandle(SharedThreadHandle(Arc::new(RwLock::new(
+                std::thread::spawn(move || Ok(LispExp::number(value))),
+            ))))
+        };
+        let first = handle(1.0);
+        let second = handle(1.0);
+        assert!(first == first.clone());
+        assert!(first != second);
     }
 }

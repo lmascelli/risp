@@ -494,7 +494,7 @@ su cui la seconda si appoggia.
   [`Fiber`], [Stessa fiber: `SharedFiber` confronta l'`Arc` condiviso (`Arc::ptr_eq`), quindi due copie dello stesso valore sono uguali.],
   [`Primitive`], [Stesso puntatore a funzione.],
   [`Native`], [Stessa chiusura Rust (`Arc::ptr_eq` sul callback).],
-  [`ThreadHandle`], [Non ha un ramo: per `equal` un thread non è uguale nemmeno a sé stesso, mentre per `eq` lo è.],
+  [`ThreadHandle`], [Stesso thread (`Arc::ptr_eq`), come per `eq`.],
   [varianti diverse], [Mai uguali: `(1 2)` come `Form` e come `Cons` sono diversi.],
 )
 
@@ -843,7 +843,7 @@ lo tratterà come il primo carattere di un nuovo token.
   [`InNumberAfterDot`], [cifra → si accumula · `e` `E`, se c'è già una cifra → `InNumberExponent` · separatore, parentesi o `;` → converte ed emette `Number`, o `NumberParseError` se il valore non è finito · lettera dopo una cifra → `InSymbol` · altro → `NumberParseError`],
   [`InNumberExponent`], [cifra → si accumula · `+` `-` subito dopo la `e` → si accumula · separatore, parentesi o `;` → converte: un valore finito emette `Number`, uno fuori scala `NumberParseError`, un esponente incompleto (`1e`, `1e+`) `Symbol` · `.` → `NumberParseError` · altro → `InSymbol`],
   [`InDotStart`], [cifra → `InNumberAfterDot` · separatore, parentesi o `;` → emette `Dot` · altro → `InSymbol`],
-  [fine dell'input], [`Default`, `InComment` → nessun token · `InSymbol`, `InNumberSignStart` → emette `Symbol` #rapporto("LET-1") · `InNumber`, `InNumberAfterDot`, `InNumberExponent` → converte come davanti a un separatore · `InDotStart` → emette `Dot` · `InString`, `InStringSlash` → `UnclosedString`],
+  [fine dell'input], [`Default`, `InComment` → nessun token · `InSymbol`, `InNumberSignStart` → emette `Symbol` e torna in `Default`, così la fine non produce altri token · `InNumber`, `InNumberAfterDot`, `InNumberExponent` → converte come davanti a un separatore · `InDotStart` → emette `Dot` · `InString`, `InStringSlash` → `UnclosedString`],
 )
 
 Da queste regole discendono le convenzioni che contano quando si scrive Lisp
@@ -853,7 +853,7 @@ per rsedit:
   columns: (auto, 1fr),
   header: ([Elemento], [Regola]),
   [Delimitatori], [Spazio, tabulazione, `\n`, `\r`, parentesi di ogni tipo; `;` apre un commento fino a fine riga anche attaccato a un simbolo (`foo;commento`). Anche `"`, `'`, #raw("`") e `,` chiudono un simbolo e cominciano il token seguente: `a'b` è il simbolo `a` seguito da `'b`.],
-  [Numeri], [Cifre con un punto facoltativo, eventualmente precedute da `+` o `-`, e un esponente facoltativo, `e` o `E` con un segno facoltativo e delle cifre: `42`, `-3`, `+5`, `1.5`, `.5`, `5.`, `1e3`, `2.5E-3`. Un numero seguito da lettere diventa un simbolo (`1+`, `1.5a`, `1e3x`), come un esponente senza cifre (`1e`, `1e+`). Un valore troppo grande per un `f64` (`1e309`) è un `NumberParseError`; uno troppo piccolo vale `0`. Un secondo punto è un errore: `1.2.3`, `1e2.3`.],
+  [Numeri], [Cifre con un punto facoltativo, eventualmente precedute da `+` o `-`, e un esponente facoltativo, `e` o `E` con un segno facoltativo e delle cifre: `42`, `-3`, `+5`, `1.5`, `.5`, `5.`, `1e3`, `2.5E-3`. Un numero seguito da lettere diventa un simbolo (`1+`, `1.5a`, `1e3x`), come un esponente senza cifre (`1e`, `1e+`). Un valore troppo grande per un `f64` (`1e309`) è un `NumberParseError`; uno troppo piccolo vale `0`. Un secondo punto è un errore: `1.2.3`, `1e2.3`. Solo un punto in testa comincia un numero: `..5` è un simbolo, come in Emacs.],
   [`+`, `-`], [Da soli, o seguiti da lettere, sono simboli (`+`, `-`, `->`, `-foo`); seguiti da cifre, o da un punto e cifre, sono numeri.],
   [Stringhe], [Escape riconosciuti: `\"`, `\\`, `\n`, `\t`, `\r`, `\e` (ESC), `\0`. Ogni altro `\x` resta com'è, backslash compreso: così le espressioni regolari possono usare `\b`, `\s`, `\.` con un solo backslash.],
   [Simboli], [Qualunque sequenza di caratteri che non siano delimitatori: `*scratch*`, `C-x`, `string=`, `&rest`, `:keyword`.],
@@ -962,7 +962,7 @@ successiva, che restituirà `VoidExp`.
   columns: (4.8cm, 1fr),
   header: ([`ParserError`], [Quando]),
   [`UnbalancedRParen`, `…RSquared`, `…RBracket`], [Una chiusura che non corrisponde all'ultima apertura sulla `parens_stack`, o una chiusura senza aperture: `)`, `(]`, `[}`.],
-  [`UnclosedList`, `UnclosedVector`, `UnclosedMap`], [Il testo finisce prima della chiusura (in uno stato in cui il lexer lo può dire, vedi #rapporto("LET-1")).],
+  [`UnclosedList`, `UnclosedVector`, `UnclosedMap`], [Il testo finisce prima della chiusura, anche subito dopo un simbolo o dentro un commento: `(a`, `(a ;c`.],
   [`UnclosedString`], [Il testo finisce dentro una stringa.],
   [`NumberParseError(testo)`], [Il testo di un numero ha un valore fuori scala per un `f64` (`1e309`), o un punto di troppo (`1.2.3`, `1e2.3`). Il lettore salta il resto del numero fino al delimitatore successivo, e la lettura riprende da lì.],
   [`UnexpectedToken(testo)`], [Un token fuori posto: un punto all'inizio di una lista `( . a)` o subito prima della chiusura `(a . )` dà `UnexpectedToken(".")`; una chiusura subito dopo un prefisso, `'(a ')`, dà `UnexpectedToken(")")`.],
@@ -2729,7 +2729,7 @@ codice da Emacs deve conoscerle.
   [`(sort seq pred)`], [Conserva la sequenza originale.], [La forma tradizionale a due argomenti può modificare la sequenza.],
   [`add-to-list`], [Accetta più elementi, nessun `APPEND`; aggiorna il legame visibile più vicino, anche lessicale, e vuole una variabile che contenga già una lista.], [Un elemento, poi `APPEND` e `COMPARE-FN`; aggiorna il valore globale del simbolo.],
   [Espressioni regolari], [Sintassi del crate `regex` di Rust (`(...)`), senza lookaround.], [Sintassi Emacs (`\(...\)`).],
-  [Macro], [Niente `gensym`; la docstring resta nella `Lambda` della macro, ma `function-doc` cerca solo fra le funzioni; espanse a ogni valutazione.], [`gensym`, docstring, espansione memorizzata dal compilatore.],
+  [Macro], [Niente `gensym`; la docstring si legge con `function-doc`, che cerca fra le macro un nome che non è una funzione; espanse a ogni valutazione.], [`gensym`, docstring, espansione memorizzata dal compilatore.],
   [`yield`, `fiber`, `spawn`, atomi], [Presenti (@fiber, @thread).], [Assenti.],
   [`read`], [Solo da una stringa, che deve contenere un solo valore.], [Anche da buffer e marcatori; ignora ciò che segue il primo valore.],
   [JSON], [`false` e `null` sono i simboli `false` e `null`; `nil`, le liste e gli altri simboli non si scrivono; le chiavi escono ordinate.], [`:false` e `:null` per difetto, scelti con `:false-object` e `:null-object`; `nil` si scrive come `{}`; liste associative e plist diventano oggetti.],

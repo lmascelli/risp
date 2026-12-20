@@ -175,6 +175,12 @@ impl<T: LispContext> PartialEq for LispExp<T> {
                     }
                 }
 
+                (ThreadHandle(a), ThreadHandle(b)) => {
+                    if !Arc::ptr_eq(&a.0, &b.0) {
+                        return false;
+                    }
+                }
+
                 _ => return false,
             }
 
