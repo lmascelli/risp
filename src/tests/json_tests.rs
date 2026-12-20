@@ -390,7 +390,7 @@ mod tests {
     impl LispContext for Budget {
         fn consume_fuel(&self, amount: u32) -> Result<(), EvalError<Self>> {
             self.0
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
                     left.checked_sub(amount)
                 })
                 .map(|_| ())
