@@ -1239,8 +1239,8 @@ aggiornamento (20/12/2026): commit 621086e, che riunisce
   le righe with_unwind e set_budget fra le operazioni del carburante e
   eval_stack_budget fra gli hook. Il manuale compila senza errori ne
   avvisi (typst 0.15.2); pagine 13, 41, 47 e 52 guardate.
-aggiornamento (20/12/2026): commit "doc: appendix A follows the cards"
-  (hash da annotare dopo l'applicazione). L'Appendice A rimandava come
+aggiornamento (20/12/2026): commit c08af78, che riunisce "doc: appendix
+  A follows the cards". L'Appendice A rimandava come
   aperte a schede gia chiuse: LET-4, INT-11, INT-15, INT-16, INT-17,
   INT-19, INT-22, INT-24, DOC-2 e DOC-3 dicono ora risolto, DOC-1
   parziale come RISP-22. INT-2 dice il limite sullo stack nativo al
@@ -1919,8 +1919,8 @@ verifiche eseguite (20/12/2026, Rust 1.99.0): A/B come in
   riallocazione (vecchio 385 e 5), format 2 e nessuna (vecchio 4 e 1).
   CI in locale con esito 0: test 586 + 3 + 2, con perf-alloc 595 + 3 +
   2, fuel 16 PASS; clippy 36 e 76; rustfmt 0.
-aggiornamento (23/12/2026): serie risp-api-0.2.0 (hash da annotare dopo
-  l'applicazione), con le API che cambiano come dice RISP-34. "Scopes
+aggiornamento (23/12/2026): serie risp-api-0.2.0, applicata come 97dcac5
+  ("v0.2.0"), con le API che cambiano come dice RISP-34. "Scopes
   keyed by interned names, with a filter read without a lock": i legami
   sono indicizzati dal nome internato e confrontati per allocazione, senza
   SipHash; fino a otto in una lista, oltre e nella radice in una tabella
@@ -1957,9 +1957,9 @@ verifiche eseguite (23/12/2026, Rust 1.97.0): callgrind sui cicli del banco
   e da 725 a 496 byte; nessun'altra riga cambiata. Test: cargo test 616 + 3
   + 2; con perf-alloc 625 + 3 + 2; clippy 32 e 72, contro 35 e 75 sul main;
   rustfmt 0. rsedit: la patch rsedit-api-0.2.0 ("Build on risp 0.2.0" e
-  "Macro calls expand once per call site", hash da annotare) compila contro
-  la serie con un [patch] fuori dal commit; cargo test --workspace 4581 +
-  168 + 6 + 2 con la cache spenta e accesa. Suite di rsedit, due giri
+  "Macro calls expand once per call site", applicata come 3d2c47d) compila
+  contro la serie con un [patch] fuori dal commit; cargo test --workspace
+  4581 + 168 + 6 + 2 con la cache spenta e accesa. Suite di rsedit, due giri
   alternati main, 0.2.0, 0.2.0 con la cache: tab di progetto 0.73 (C-x b in
   un progetto da 5.17 a 3.77 ms, project-buffers da 4.12 a 3.02), percorso
   dei comandi 1.01, carburante identico; la cache non cambia tempi ne
@@ -2073,8 +2073,8 @@ i test mirati falliscono con le mutazioni principali.
 
 Esito
 stato: risolto
-commit applicato: serie risp-api-0.2.0 (hash da annotare dopo
-  l'applicazione): "Env::parent and Lambda::new, so hosts stop reaching
+commit applicato: 97dcac5 ("v0.2.0"), che riunisce la serie
+  risp-api-0.2.0: "Env::parent and Lambda::new, so hosts stop reaching
   into fields"; "Macro expansions kept by their call sites, when the host
   asks"; "Scopes keyed by interned names, with a filter read without a
   lock"; "Hash tables, and LispExp closed to exhaustive matches";
@@ -2110,13 +2110,16 @@ verifiche eseguite (23/12/2026, Rust 1.97.0): test nuovi: 7 in
   Test, clippy e misure in RISP-32; 4000 chiavi stringa, release:
   map-insert 373 ms, puthash 2.9 ms. Il manuale compila. rsedit:
   la patch rsedit-api-0.2.0 ("Build on risp 0.2.0" e
-  "Macro calls expand once per call site", hash da annotare) compila
+  "Macro calls expand once per call site", applicata come 3d2c47d) compila
   contro la serie con un [patch] fuori dal commit; cargo test --workspace
   4581 + 168 + 6 + 2 con la cache spenta e accesa. Suite di rsedit, due
   giri alternati main, 0.2.0, 0.2.0 con la cache: tab di progetto 0.73
   (C-x b in un progetto da 5.17 a 3.77 ms, project-buffers da 4.12 a
   3.02), percorso dei comandi 1.01, carburante identico; la cache non
   cambia tempi ne carburante, perche la suite non ha macro nei cicli.
+  Dopo l'applicazione: CI di 97dcac5 verde (Check e test, Lint); rsedit
+  3d2c47d con il lock su 97dcac5, senza [patch]: cargo test --workspace
+  4581 + 168 + 6 + 2.
 parti rinviate: la cache delle espansioni accesa per difetto, dopo l'uso
   negli host; :weakness, sxhash e copy-hash-table, non richieste.
 
