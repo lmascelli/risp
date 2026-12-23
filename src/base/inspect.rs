@@ -84,17 +84,68 @@ fn primitive_symbol_value<T: LispContext>(
         .ok_or_else(|| EvalError::UnboundVariable(name.to_string()))
 }
 
+const FBOUNDP_DOC: &str = "(fboundp SYMBOL): Return t if SYMBOL names a function or a macro in \
+     the current environment, nil otherwise.\n\n\
+     The special forms, such as `if' and `let', are built into the evaluator and bound to \
+     nothing: it answers nil for them. `functionp' leaves out the macros, and also takes a \
+     function itself.\n\n\
+     Example:\n\
+     (fboundp 'car)              => t\n\
+     (fboundp 'no-such-function) => nil";
+
+fn primitive_fboundp<T: LispContext>(
+    args: &[LispExp<T>],
+    env: Arc<Env<T>>,
+    _ctx: &T,
+) -> Result<LispExp<T>, EvalError<T>> {
+    exact_arity(args, 1)?;
+    let name = expect_symbol(&args[0])?;
+    Ok(LispExp::boolean(
+        env.function(name).is_some() || env.macro_binding(name).is_some(),
+    ))
+}
+
+const SYMBOL_FUNCTION_DOC: &str = "(symbol-function SYMBOL): Return the function SYMBOL names, \
+     or nil if it names none.\n\n\
+     A name `defalias' made returns the name it stands for. A macro is not a function, and \
+     gives nil: see `macroexpand'.\n\n\
+     Example:\n\
+     (setq old (symbol-function 'greet))\n\
+     (defun greet (who) (concat (funcall old who) \"!\"))";
+
+fn primitive_symbol_function<T: LispContext>(
+    args: &[LispExp<T>],
+    env: Arc<Env<T>>,
+    _ctx: &T,
+) -> Result<LispExp<T>, EvalError<T>> {
+    exact_arity(args, 1)?;
+    let name = expect_symbol(&args[0])?;
+    Ok(env.function(name).unwrap_or_else(LispExp::nil))
+}
+
 const FUNCTION_ARGLIST_DOC: &str = "(function-arglist SYMBOL): Return how the function bound to \
      SYMBOL is called, as a list of strings -- its required parameters, then \"&optional\" and \
      the optional ones, then \"&rest\" and the rest parameter -- exactly as they were written \
      in its parameter list.\n\n\
-     Returns nil for a primitive: one is a Rust function and has no parameter list to read. \
-     What a primitive's call looks like is in the first line of its documentation, which is \
-     where `function-doc' finds it.\n\n\
+     A primitive is a Rust function and has no parameter list: its parameters are read from \
+     the call its documentation begins with, `(NAME ARGS):', and are nil if it begins \
+     otherwise.\n\n\
      Returns nil, and logs, for a name that is no function at all.\n\n\
      Example:\n\
      (defun greet (who &optional loudly) nil)\n\
-     (function-arglist 'greet) => (\"who\" \"&optional\" \"loudly\")";
+     (function-arglist 'greet) => (\"who\" \"&optional\" \"loudly\")\n\
+     (function-arglist 'nth)   => (\"N\" \"LIST\")";
+
+/// The arguments in the call a primitive's documentation begins with, as
+/// `(name ARGS): ...`; none when it does not begin with one.
+fn documented_arguments(doc: &str) -> impl Iterator<Item = &str> {
+    let line = doc.lines().next().unwrap_or_default();
+    let call = line
+        .strip_prefix('(')
+        .and_then(|call| call.split_once("):"))
+        .map_or("", |(call, _)| call);
+    call.split_whitespace().skip(1)
+}
 
 fn primitive_function_arglist<T: LispContext>(
     args: &[LispExp<T>],
@@ -117,13 +168,20 @@ fn primitive_function_arglist<T: LispContext>(
         ctx.log_diagnostic(&format!("{err:?}"));
         return err;
     };
-    let Some(function) = env.get_function(name) else {
-        ctx.log_diagnostic(&format!("{} names no function", name.as_str()));
-        return Ok(nil!());
-    };
-    // Native function pointers carry no parameter names to report.
-    let LispExp::Lambda(lambda) = function else {
-        return Ok(nil!());
+    let lambda = match resolve_function(name, &env) {
+        Ok(LispExp::Lambda(lambda)) => lambda,
+        Ok(LispExp::Primitive { doc, .. } | LispExp::Native { doc, .. }) => {
+            return Ok(LispExp::proper_list(
+                documented_arguments(&doc)
+                    .map(|argument| LispExp::string(argument.to_string()))
+                    .collect(),
+            ));
+        }
+        Ok(_) => return Ok(nil!()),
+        Err(_) => {
+            ctx.log_diagnostic(&format!("{} names no function", name.as_str()));
+            return Ok(nil!());
+        }
     };
     let name = |param: &Arc<String>| LispExp::string(param.to_string());
     let mut parts: Vec<LispExp<T>> = lambda.params.iter().map(name).collect();
@@ -146,6 +204,12 @@ pub(super) fn install<T: LispContext>(into: &Registry<T>) {
         FUNCTION_ARGLIST_DOC,
     );
     into.function("boundp", primitive_boundp, BOUNDP_DOC);
+    into.function("fboundp", primitive_fboundp, FBOUNDP_DOC);
+    into.function(
+        "symbol-function",
+        primitive_symbol_function,
+        SYMBOL_FUNCTION_DOC,
+    );
     into.function("symbol-value", primitive_symbol_value, SYMBOL_VALUE_DOC);
     into.function("all-functions", primitive_all_functions, ALL_FUNCTIONS_DOC);
     into.function("all-macros", primitive_all_macros, ALL_MACROS_DOC);

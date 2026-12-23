@@ -2,7 +2,8 @@
 //!
 //! Fuel: one unit per byte of the strings a primitive receives, paid before
 //! the work. `make-string` and `format`, whose result can be much larger than
-//! their arguments, pay for the bytes of the result instead.
+//! their arguments, pay for the bytes of the result instead, and
+//! `string-replace` pays for both.
 use super::*;
 
 const MAKE_STRING_DOC: &str = "(make-string COUNT STRING): Return COUNT copies of STRING's first \
@@ -246,23 +247,18 @@ fn primitive_substring<T: LispContext>(
         let Some(value) = args.get(position).filter(|value| !value.is_nil()) else {
             return Ok(default);
         };
-        let n = expect_number(value)?;
-        if n.fract() != 0.0 || !n.is_finite() {
-            return Err(EvalError::Signal {
-                symbol: LispExp::symbol("wrong-type-argument".into()),
-                data: LispExp::proper_list(vec![LispExp::symbol("integerp".into()), value.clone()]),
-            });
-        }
+        let n = expect_integer(value)?;
         Ok(if n < 0.0 { len + n } else { n })
     };
     let start = index(1, 0.0)?;
     let end = index(2, len)?;
     if !(0.0 <= start && start <= end && end <= len) {
         let argument = |position: usize| args.get(position).cloned().unwrap_or_else(LispExp::nil);
-        return Err(EvalError::Signal {
-            symbol: LispExp::symbol("args-out-of-range".into()),
-            data: LispExp::proper_list(vec![args[0].clone(), argument(1), argument(2)]),
-        });
+        return Err(out_of_range(vec![
+            args[0].clone(),
+            argument(1),
+            argument(2),
+        ]));
     }
     let (start, end) = (start as i64, end as i64);
     let byte = |index: i64| -> usize {
@@ -275,6 +271,128 @@ fn primitive_substring<T: LispContext>(
         }
     };
     Ok(LispExp::string(s[byte(start)..byte(end)].to_string()))
+}
+
+const STRING_PREFIX_P_DOC: &str = "(string-prefix-p PREFIX STRING): Return t if STRING begins \
+                 with PREFIX, nil otherwise. Every string begins with \"\".\n\n\
+                 Example:\n\
+                 (string-prefix-p \"foo\" \"foobar\") => t";
+
+const STRING_SUFFIX_P_DOC: &str = "(string-suffix-p SUFFIX STRING): Return t if STRING ends \
+                 with SUFFIX, nil otherwise. Every string ends with \"\".\n\n\
+                 Example:\n\
+                 (string-suffix-p \".rs\" \"main.rs\") => t";
+
+/// A primitive asking whether its first argument, a string, is found at one
+/// end of its second.
+macro_rules! affix_test {
+    ($name:ident, $method:ident) => {
+        fn $name<T: LispContext>(
+            args: &[LispExp<T>],
+            _env: Arc<Env<T>>,
+            ctx: &T,
+        ) -> Result<LispExp<T>, EvalError<T>> {
+            exact_arity(args, 2)?;
+            let (affix, string) = (expect_string(&args[0])?, expect_string(&args[1])?);
+            charge(ctx, affix.len())?;
+            Ok(LispExp::boolean(string.$method(affix)))
+        }
+    };
+}
+
+affix_test!(primitive_string_prefix_p, starts_with);
+affix_test!(primitive_string_suffix_p, ends_with);
+
+const STRING_SEARCH_DOC: &str = "(string-search NEEDLE STRING &optional START): Return the index \
+                 of the first character of the first occurrence of NEEDLE in STRING, or \
+                 nil when there is none. NEEDLE is literal text, and case counts. The \
+                 search begins at the index START, 0 when it is omitted or nil; the \
+                 answer still counts from the beginning of STRING.\n\n\
+                 START outside STRING signals args-out-of-range with data \
+                 (STRING START).\n\n\
+                 Example:\n\
+                 (string-search \"b\" \"abcabc\")   => 1\n\
+                 (string-search \"b\" \"abcabc\" 2) => 4\n\
+                 (string-search \"z\" \"abcabc\")   => nil";
+
+fn primitive_string_search<T: LispContext>(
+    args: &[LispExp<T>],
+    _env: Arc<Env<T>>,
+    ctx: &T,
+) -> Result<LispExp<T>, EvalError<T>> {
+    arity_between(args, 2, 3)?;
+    let (needle, string) = (expect_string(&args[0])?, expect_string(&args[1])?);
+    charge(ctx, needle.len() + string.len())?;
+    let from = match args.get(2).filter(|start| !start.is_nil()) {
+        None => 0,
+        Some(start) => {
+            // The byte offset of character START; one past the last is the end.
+            let index = expect_integer(start)?;
+            let mut offsets = string
+                .char_indices()
+                .map(|(at, _)| at)
+                .chain([string.len()]);
+            let offset = if index < 0.0 {
+                None
+            } else {
+                offsets.nth(index as usize)
+            };
+            offset.ok_or_else(|| out_of_range(vec![args[1].clone(), start.clone()]))?
+        }
+    };
+    Ok(match string[from..].find(needle) {
+        Some(at) => LispExp::number(string[..from + at].chars().count() as f64),
+        None => LispExp::nil(),
+    })
+}
+
+const STRING_REPLACE_DOC: &str = "(string-replace FROM TO STRING): Return STRING with TO in place \
+                 of each occurrence of FROM. Both are literal text, and case counts. \
+                 Occurrences are found from left to right and do not overlap; what TO \
+                 puts in is not searched again. An empty FROM signals \
+                 wrong-length-argument, as in Emacs.\n\n\
+                 Example:\n\
+                 (string-replace \"::\" \"/\" \"a::b::c\") => \"a/b/c\"";
+
+fn primitive_string_replace<T: LispContext>(
+    args: &[LispExp<T>],
+    _env: Arc<Env<T>>,
+    ctx: &T,
+) -> Result<LispExp<T>, EvalError<T>> {
+    exact_arity(args, 3)?;
+    let (from, to) = (expect_string(&args[0])?, expect_string(&args[1])?);
+    let string = expect_string(&args[2])?;
+    if from.is_empty() {
+        return Err(EvalError::Signal {
+            symbol: LispExp::symbol("wrong-length-argument".into()),
+            data: LispExp::proper_list(vec![LispExp::number(0.0)]),
+        });
+    }
+    charge(ctx, from.len() + string.len())?;
+    let found = string.matches(from).count();
+    if found == 0 {
+        return Ok(args[2].clone());
+    }
+    // The size is known before anything is copied, and paid for: a long TO
+    // can make a result much larger than the arguments.
+    let too_large = || EvalError::RuntimeMessage("string-replace: the result is too large".into());
+    let capacity = to
+        .len()
+        .checked_mul(found)
+        .and_then(|added| added.checked_add(string.len() - found * from.len()))
+        .ok_or_else(too_large)?;
+    charge(ctx, capacity)?;
+    let mut result = String::new();
+    result
+        .try_reserve_exact(capacity)
+        .map_err(|_| too_large())?;
+    for (index, piece) in string.split(from).enumerate() {
+        if index > 0 {
+            result.push_str(to);
+        }
+        result.push_str(piece);
+    }
+    Ok(LispExp::string(result))
 }
 
 const UPCASE_DOC: &str = "(upcase STRING): Return a copy of STRING with all letters \
@@ -489,16 +607,77 @@ fn primitive_string_trim_right<T: LispContext>(
     trimmed(args, ctx, str::trim_end)
 }
 
-const FORMAT_DOC: &str = "(format STRING &rest OBJECTS): Format OBJECTS according to \
-                 the directives in STRING and return the result. Supports \
-                 %s/%S (display), %d (integer, finite and floor truncated), %f (float),\
-                 and %% (literal percent). Signals an error if there are fewer OBJECTS than \
-                 directives require.\n\n\
+const FORMAT_DOC: &str = "(format STRING &rest OBJECTS): Return STRING with each directive \
+                 replaced by the next of OBJECTS, written as it asks. Signals an error if \
+                 there are fewer OBJECTS than directives.\n\n\
+                 %s and %S show any value; %d is a number without its fraction; %x and %X \
+                 are the same in hexadecimal, with small or capital letters; %f is a \
+                 number with its fraction; %% is a percent sign.\n\n\
+                 Between the % and the letter there can be, in this order: `-' to fill on \
+                 the right, or `0' to fill a number with zeros; a width, the fewest \
+                 characters to take, filled with spaces; and for %s, %S and %f a \
+                 precision, a `.' and a number: the most characters of %s, the digits \
+                 after the point of %f. Anything else after a % is left as it is.\n\n\
                  Example:\n\
-                 (format \"%s is %d\" \"age\" 30) => \"age is 30\"\n\
-                 (format \"100%%\")               => \"100%\"";
+                 (format \"%s is %d\" \"age\" 30)     => \"age is 30\"\n\
+                 (format \"%-6s|%5d|\" \"ab\" 42)   => \"ab    |   42|\"\n\
+                 (format \"#%02x %.2f\" 10 (/ 2 3)) => \"#0a 0.67\"\n\
+                 (format \"100%%\")                 => \"100%\"";
 
-fn primitive_format<T: LispContext>(
+/// What stands between the `%` of a directive and its letter.
+#[derive(Default)]
+struct Layout {
+    /// `-`: fill on the right.
+    left: bool,
+    /// `0`: fill a number with zeros, after its sign.
+    zeros: bool,
+    width: usize,
+    precision: Option<usize>,
+}
+
+/// Read a directive off `text`, which follows its `%`: its layout, its letter
+/// and the text after it. None when what is there is not a directive.
+fn read_directive(text: &str) -> Option<(Layout, char, &str)> {
+    let mut layout = Layout::default();
+    let digits = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
+    // Too many digits for a usize ask for more than any limit allows.
+    let number = |digits: &str| digits.parse().unwrap_or(usize::MAX);
+
+    let mut rest = text;
+    while let Some(flag @ (b'-' | b'0')) = rest.bytes().next() {
+        layout.left |= flag == b'-';
+        layout.zeros |= flag == b'0';
+        rest = &rest[1..];
+    }
+    let width = digits(rest);
+    if width > 0 {
+        layout.width = number(&rest[..width]);
+        rest = &rest[width..];
+    }
+    if let Some(after) = rest.strip_prefix('.') {
+        let precision = digits(after);
+        layout.precision = Some(match precision {
+            0 => 0,
+            _ => number(&after[..precision]),
+        });
+        rest = &after[precision..];
+    }
+    let letter = rest.chars().next()?;
+    let known = match letter {
+        's' | 'S' | 'f' => true,
+        'd' | 'x' | 'X' => layout.precision.is_none(),
+        // Only a bare `%%` is a percent sign.
+        '%' => rest.len() == text.len(),
+        _ => false,
+    };
+    known.then(|| (layout, letter, &rest[letter.len_utf8()..]))
+}
+
+/// The most a width or a precision can ask for: past what a line of text can
+/// use, and within what `write!` accepts.
+const WIDEST_FIELD: usize = 10_000;
+
+pub(super) fn primitive_format<T: LispContext>(
     args: &[LispExp<T>],
     _env: Arc<Env<T>>,
     ctx: &T,
@@ -515,6 +694,8 @@ fn primitive_format<T: LispContext>(
     let mut result = String::with_capacity(guess);
     let mut arg_idx = 1;
     let mut rest = fmt;
+    // Bytes of filling, which are paid for as they are added.
+    let mut filled = 0;
 
     let next_arg = |idx: &mut usize| -> Result<&LispExp<T>, EvalError<T>> {
         let val = args.get(*idx).ok_or(EvalError::WrongNumberOfArguments {
@@ -528,49 +709,106 @@ fn primitive_format<T: LispContext>(
     // The text between directives is copied a run at a time.
     while let Some(at) = rest.find('%') {
         result.push_str(&rest[..at]);
-        let mut chars = rest[at + 1..].chars();
-        let directive = chars.next();
-        rest = chars.as_str();
-        match directive {
-            Some('%') => result.push('%'),
-            Some('s') | Some('S') => match next_arg(&mut arg_idx)? {
+        rest = &rest[at + 1..];
+        let Some((mut layout, letter, after)) = read_directive(rest) else {
+            result.push('%');
+            continue;
+        };
+        rest = after;
+        if letter == '%' {
+            result.push('%');
+            continue;
+        }
+        if layout.width.max(layout.precision.unwrap_or(0)) > WIDEST_FIELD {
+            return Err(EvalError::RuntimeMessage(format!(
+                "format: a width or a precision is over {WIDEST_FIELD}"
+            )));
+        }
+        let value = next_arg(&mut arg_idx)?;
+        let start = result.len();
+        if matches!(letter, 's' | 'S') {
+            layout.zeros = false;
+            match value {
                 // What lisp_display would copy, without the copy.
                 LispExp::String(text) | LispExp::Symbol(text) => result.push_str(text),
                 other => result.push_str(&lisp_display(other)),
-            },
-            Some('d') => {
-                let value = next_arg(&mut arg_idx)?;
-                let number = expect_number(value)?;
-
-                if !number.is_finite() {
-                    return Err(EvalError::WrongArgumentType {
-                        expected: "finite number for %d".into(),
-                        got: value.clone(),
-                    });
-                }
-
-                let integer = number.trunc();
-
-                if integer == 0.0 {
-                    result.push('0');
-                } else {
-                    result.push_str(&format!("{integer:.0}"));
-                }
             }
-            Some('f') => {
-                result.push_str(&format!("{}", expect_number(next_arg(&mut arg_idx)?)?));
+            let most = layout.precision.unwrap_or(usize::MAX);
+            if let Some((end, _)) = result[start..].char_indices().nth(most) {
+                result.truncate(start + end);
             }
-            Some(other) => {
-                result.push('%');
-                result.push(other);
-            }
-            None => result.push('%'),
+        } else {
+            write_number(&mut result, letter, &mut layout, value)?;
         }
+
+        if layout.width == 0 {
+            continue;
+        }
+        let missing = layout.width.saturating_sub(result[start..].chars().count());
+        charge(ctx, missing)?;
+        filled += missing;
+        let (at, fill) = if layout.left {
+            (result.len(), " ")
+        } else if layout.zeros {
+            (start + usize::from(result[start..].starts_with('-')), "0")
+        } else {
+            (start, " ")
+        };
+        result.insert_str(at, &fill.repeat(missing));
     }
     result.push_str(rest);
     // The size is known only once the directives are filled in.
-    charge(ctx, result.len())?;
+    charge(ctx, result.len() - filled)?;
     Ok(LispExp::string(result))
+}
+
+/// Add the number `value` to `result` as the directive `letter` writes it.
+fn write_number<T: LispContext>(
+    result: &mut String,
+    letter: char,
+    layout: &mut Layout,
+    value: &LispExp<T>,
+) -> Result<(), EvalError<T>> {
+    let number = expect_number(value)?;
+    if letter == 'f' {
+        // Zeros before inf or NaN would not read as a number.
+        layout.zeros &= number.is_finite();
+        match layout.precision {
+            Some(digits) => result.push_str(&format!("{number:.digits$}")),
+            None => result.push_str(&format!("{number}")),
+        }
+        return Ok(());
+    }
+
+    let integer = number.trunc();
+    let refused = |expected: &str| EvalError::WrongArgumentType {
+        expected: expected.into(),
+        got: value.clone(),
+    };
+    if !integer.is_finite() {
+        return Err(refused(&format!("finite number for %{letter}")));
+    }
+    if integer == 0.0 {
+        // Not "-0", which is what a small negative number truncates to.
+        result.push('0');
+    } else if letter == 'd' {
+        result.push_str(&format!("{integer:.0}"));
+    } else {
+        // Every f64 below 2^128 is exact as a u128.
+        if integer.abs() >= 2f64.powi(128) {
+            return Err(refused(&format!("number below 2^128 for %{letter}")));
+        }
+        if integer < 0.0 {
+            result.push('-');
+        }
+        let bits = integer.abs() as u128;
+        result.push_str(&if letter == 'x' {
+            format!("{bits:x}")
+        } else {
+            format!("{bits:X}")
+        });
+    }
+    Ok(())
 }
 
 /// Register this module's primitives and Lisp docstrings.
@@ -582,6 +820,22 @@ pub(super) fn install<T: LispContext>(into: &Registry<T>) {
     into.function("string<", primitive_string_lt, STRING_LT_DOC);
     into.function("string-diff", primitive_string_diff, STRING_DIFF_DOC);
     into.function("substring", primitive_substring, SUBSTRING_DOC);
+    into.function(
+        "string-prefix-p",
+        primitive_string_prefix_p,
+        STRING_PREFIX_P_DOC,
+    );
+    into.function(
+        "string-suffix-p",
+        primitive_string_suffix_p,
+        STRING_SUFFIX_P_DOC,
+    );
+    into.function("string-search", primitive_string_search, STRING_SEARCH_DOC);
+    into.function(
+        "string-replace",
+        primitive_string_replace,
+        STRING_REPLACE_DOC,
+    );
     into.function("upcase", primitive_upcase, UPCASE_DOC);
     into.function("downcase", primitive_downcase, DOWNCASE_DOC);
     into.function("string-trim", primitive_string_trim, STRING_TRIM_DOC);

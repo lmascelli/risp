@@ -4,11 +4,13 @@
 //! own implementations and Lisp docstrings through [`setup_base_env`].
 
 use crate::{
-    Env, EvalError, LispContext, LispExp, Parser, VARIABLE_DOCUMENTATION, bind_lambda_args, eval,
-    exact_arity, resume_frames, some_arguments,
+    Env, EvalError, LispContext, LispExp, Parser, VARIABLE_DOCUMENTATION, arity_between,
+    bind_lambda_args, eval, exact_arity, expand_macro, form_to_data, parse_definition,
+    resume_frames, some_arguments,
 };
 use std::{
     collections::HashSet,
+    ops::ControlFlow,
     sync::{Arc, RwLock},
 };
 
@@ -125,7 +127,12 @@ macro_rules! raise {
     };
 }
 
-fn expect_number<T: LispContext>(exp: &LispExp<T>) -> Result<f64, EvalError<T>> {
+/// The number an argument holds.
+///
+/// # Errors
+///
+/// Returns [`EvalError::WrongArgumentType`] for any other value.
+pub fn expect_number<T: LispContext>(exp: &LispExp<T>) -> Result<f64, EvalError<T>> {
     if let LispExp::Number(n) = exp {
         Ok(*n)
     } else {
@@ -136,11 +143,53 @@ fn expect_number<T: LispContext>(exp: &LispExp<T>) -> Result<f64, EvalError<T>> 
     }
 }
 
+/// The whole number an argument holds.
+///
+/// # Errors
+///
+/// Signals `wrong-type-argument` with data `(integerp VALUE)`, as Emacs does,
+/// for a fraction, an infinity or NaN; a value that is not a number is
+/// refused as [`expect_number`] refuses it.
+pub fn expect_integer<T: LispContext>(exp: &LispExp<T>) -> Result<f64, EvalError<T>> {
+    let n = expect_number(exp)?;
+    if n.fract() != 0.0 || !n.is_finite() {
+        return Err(EvalError::Signal {
+            symbol: LispExp::symbol("wrong-type-argument".into()),
+            data: LispExp::proper_list(vec![LispExp::symbol("integerp".into()), exp.clone()]),
+        });
+    }
+    Ok(n)
+}
+
+/// The name of a symbol argument.
+fn expect_symbol<T: LispContext>(exp: &LispExp<T>) -> Result<&Arc<String>, EvalError<T>> {
+    if let LispExp::Symbol(name) = exp {
+        Ok(name)
+    } else {
+        Err(EvalError::WrongArgumentType {
+            expected: "Symbol".into(),
+            got: exp.clone(),
+        })
+    }
+}
+
+/// The `args-out-of-range` condition, carrying `values` as its data.
+fn out_of_range<T: LispContext>(values: Vec<LispExp<T>>) -> EvalError<T> {
+    EvalError::Signal {
+        symbol: LispExp::symbol("args-out-of-range".into()),
+        data: LispExp::proper_list(values),
+    }
+}
+
 /// Charge the host for `units` of work.
 ///
 /// A count past `u32::MAX` is paid in successive charges of at most
 /// `u32::MAX` units, so it never costs less than its full size.
-fn charge<T: LispContext>(ctx: &T, mut units: usize) -> Result<(), EvalError<T>> {
+///
+/// # Errors
+///
+/// Returns the error of [`LispContext::consume_fuel`] when the host refuses.
+pub fn charge<T: LispContext>(ctx: &T, mut units: usize) -> Result<(), EvalError<T>> {
     loop {
         let part = units.min(u32::MAX as usize);
         ctx.consume_fuel(part as u32)?;
@@ -208,7 +257,11 @@ fn charged_eq<T: LispContext>(
 }
 
 /// Collect a list or vector argument, charging one fuel unit per element.
-fn expect_list_or_vector<T: LispContext>(
+///
+/// # Errors
+///
+/// As [`expect_list`].
+pub fn expect_list_or_vector<T: LispContext>(
     exp: &LispExp<T>,
     ctx: &T,
 ) -> Result<Vec<LispExp<T>>, EvalError<T>> {
@@ -226,7 +279,15 @@ fn expect_list_or_vector<T: LispContext>(
 /// Each cell is paid for when it is reached, before its element is copied, so
 /// a budget that runs out stops the walk there instead of after the whole list
 /// is collected. A dotted tail is ignored.
-fn expect_list<T: LispContext>(exp: &LispExp<T>, ctx: &T) -> Result<Vec<LispExp<T>>, EvalError<T>> {
+///
+/// # Errors
+///
+/// Returns [`EvalError::WrongArgumentType`] for a value that is not a list,
+/// or the host's refusal to pay for a cell.
+pub fn expect_list<T: LispContext>(
+    exp: &LispExp<T>,
+    ctx: &T,
+) -> Result<Vec<LispExp<T>>, EvalError<T>> {
     match exp {
         LispExp::Cons(_) => {
             let mut items = Vec::new();
@@ -246,13 +307,54 @@ fn expect_list<T: LispContext>(exp: &LispExp<T>, ctx: &T) -> Result<Vec<LispExp<
     }
 }
 
+/// Call `visit` with each element of a proper list or a vector, in order,
+/// until it breaks with a value; `None` when it never does.
+///
+/// Each element is paid for, one fuel unit, when it is reached, and nothing
+/// is copied: a search that stops early costs what it looked at. A dotted
+/// tail is an error once the walk gets there.
+fn each_element<T: LispContext, R>(
+    sequence: &LispExp<T>,
+    ctx: &T,
+    mut visit: impl FnMut(&LispExp<T>) -> Result<ControlFlow<R>, EvalError<T>>,
+) -> Result<Option<R>, EvalError<T>> {
+    if let LispExp::Vector(items) = sequence {
+        for item in items.iter() {
+            charge(ctx, 1)?;
+            if let ControlFlow::Break(found) = visit(item)? {
+                return Ok(Some(found));
+            }
+        }
+        return Ok(None);
+    }
+    let mut tail = sequence;
+    while let LispExp::Cons(cell) = tail {
+        charge(ctx, 1)?;
+        if let ControlFlow::Break(found) = visit(&cell.car)? {
+            return Ok(Some(found));
+        }
+        tail = &cell.cdr;
+    }
+    if !tail.is_nil() {
+        return Err(EvalError::WrongArgumentType {
+            expected: "Proper list or vector".into(),
+            got: sequence.clone(),
+        });
+    }
+    Ok(None)
+}
+
 /// Accept cons values, including dotted lists, and nil as list-valued bindings.
 fn is_list_value<T: LispContext>(exp: &LispExp<T>) -> bool {
     matches!(exp, LispExp::Cons(_)) || exp.is_nil()
 }
 
 /// Borrow a string argument's text; a caller that keeps it copies it.
-fn expect_string<T: LispContext>(exp: &LispExp<T>) -> Result<&str, EvalError<T>> {
+///
+/// # Errors
+///
+/// Returns [`EvalError::WrongArgumentType`] for any other value.
+pub fn expect_string<T: LispContext>(exp: &LispExp<T>) -> Result<&str, EvalError<T>> {
     if let LispExp::String(s) = exp {
         Ok(s.as_str())
     } else {
@@ -438,6 +540,7 @@ fn compare_chain<T: LispContext>(
 }
 
 // Submodules must follow the macros they use because `macro_rules!` has textual scope.
+mod associations;
 mod atoms;
 mod collections;
 mod comparisons;
@@ -449,29 +552,74 @@ mod json;
 mod lists;
 mod math;
 mod predicates;
+mod prelude;
 mod readable;
+mod sequences;
 mod strings;
 mod symbols;
 
 /// Register native functions and their Lisp docstrings in an environment.
-pub(crate) struct Registry<'a, T: LispContext> {
+///
+/// Risp installs its own primitives through this, and a host can do the same.
+///
+/// # Example
+///
+/// ```
+/// use risp::native::{Registry, expect_number};
+/// use risp::{Env, EvalError, LispContext, LispExp, Parser, eval, exact_arity, setup_base_env};
+/// use std::sync::Arc;
+///
+/// #[derive(Clone, Debug, PartialEq)]
+/// struct Host;
+/// impl LispContext for Host {}
+///
+/// fn double(
+///     args: &[LispExp<Host>],
+///     _env: Arc<Env<Host>>,
+///     _ctx: &Host,
+/// ) -> Result<LispExp<Host>, EvalError<Host>> {
+///     exact_arity(args, 1)?;
+///     Ok(LispExp::number(expect_number(&args[0])? * 2.0))
+/// }
+///
+/// let env = Env::new_root();
+/// setup_base_env(env.clone());
+/// Registry::new(&env).function(
+///     "host-double",
+///     double,
+///     "(host-double NUMBER): Return twice NUMBER.",
+/// );
+/// let form = Parser::new("(function-arglist 'host-double)").next().unwrap();
+/// let arguments = LispExp::proper_list(vec![LispExp::string("NUMBER".into())]);
+/// assert_eq!(eval(&form, env, &Host).unwrap(), arguments);
+/// ```
+pub struct Registry<'a, T: LispContext> {
     env: &'a Arc<Env<T>>,
 }
 
-impl<T: LispContext> Registry<'_, T> {
+impl<'a, T: LispContext> Registry<'a, T> {
+    /// A registry whose functions are bound in `env`.
+    pub fn new(env: &'a Arc<Env<T>>) -> Self {
+        Self { env }
+    }
+
     /// Register a primitive with documentation starting `(name ARGS): ...`.
-    /// Native parameter names are unavailable to Lisp introspection.
-    pub(crate) fn function(&self, name: &str, pointer: LispPrimitive<T>, doc: &'static str) {
+    ///
+    /// That call is the primitive's declared signature: a function pointer
+    /// has no parameter names, so `function-arglist` reads them there, with
+    /// `&optional` and `&rest` as in a Lisp parameter list.
+    pub fn function(&self, name: &str, pointer: LispPrimitive<T>, doc: &'static str) {
         self.env
             .set_function(name.into(), LispExp::primitive(pointer, Some(doc.into())));
     }
 }
 
-/// Install the standard Lisp primitives into `env`.
+/// Install the standard Lisp primitives and macros into `env`.
 ///
-/// Existing function bindings with the same names are replaced.
+/// Existing function and macro bindings with the same names are replaced.
 pub fn setup_base_env<T: LispContext>(env: Arc<Env<T>>) {
-    let into = Registry { env: &env };
+    let into = Registry::new(&env);
+    associations::install(&into);
     atoms::install(&into);
     collections::install(&into);
     comparisons::install(&into);
@@ -484,6 +632,9 @@ pub fn setup_base_env<T: LispContext>(env: Arc<Env<T>>) {
     math::install(&into);
     predicates::install(&into);
     readable::install(&into);
+    sequences::install(&into);
     strings::install(&into);
     symbols::install(&into);
+    // After the primitives: the macros expand with some of them.
+    prelude::install(&env);
 }

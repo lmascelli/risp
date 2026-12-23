@@ -1,23 +1,26 @@
 NAME
-    risp-base-index - every base function and special form of Risp
+    risp-base-index - every base function, macro and special form of Risp
 
 DESCRIPTION
-    Every function installed by setup_base_env, grouped by what it is for,
-    with a few words on each. This page is a map of the base interpreter.
+    Every function and macro installed by setup_base_env, grouped by what it
+    is for, with a few words on each. This page is a map of the base
+    interpreter.
     Applications may install additional functions of their own.
 
     A plain function evaluates its arguments before it is called. A special
-    form controls their evaluation itself; those forms have a separate
-    section below and are not entries in all-functions.
+    form controls their evaluation itself, and a macro rewrites them into
+    another form; both have a separate section below and are not entries in
+    all-functions.
 
     For a function's call signature and complete documentation, use
-    (function-doc 'NAME). function-arglist reports a Lisp closure's declared
-    parameters; native signatures are in their documentation strings.
+    (function-doc 'NAME). function-arglist gives the parameters alone: a Lisp
+    closure's as they were declared, a native function's from the call its
+    documentation begins with.
     In rsedit, C-h f on a function name opens its help.
 
-    There are 116 base function names, including aliases, and 29 special
-    form names in this version. Native functions supplied by an embedding
-    application are not included.
+    There are 157 base function names, including aliases, 7 macros and 29
+    special form names in this version. What an embedding application adds
+    is not included.
 
 NUMBERS AND ARITHMETIC
         +                         add numbers
@@ -31,8 +34,21 @@ NUMBERS AND ARITHMETIC
         1-                        subtract one
         abs                       the absolute value
         floor                     round down to an integral numeric value
+        ceiling                   round up to an integral numeric value
+        round                     round to the closest; halfway, away from
+                                  zero
+        truncate                  drop the fraction, rounding toward zero
         max                       the largest argument
         min                       the smallest argument
+        sqrt                      the square root
+        expt                      a number raised to a power
+
+BITS OF INTEGERS
+        logand                    bitwise and
+        logior                    bitwise or
+        logxor                    bitwise exclusive or
+        lognot                    every bit inverted
+        ash                       shift left, or right by a negative count
 
 NUMERIC COMPARISONS
         =                         whether the numeric arguments are equal
@@ -67,6 +83,9 @@ BUILDING AND READING LISTS
         nthcdr                    the list tail after N cells
         last                      the last cell of a list, or its last N
         append                    join lists, sharing the final argument
+        take                      the first N elements of a list
+        number-sequence           the numbers from one to another, a step
+                                  apart
         identity                  return the argument unchanged
 
 SEQUENCES AND ASSOCIATION LISTS
@@ -77,13 +96,23 @@ SEQUENCES AND ASSOCIATION LISTS
                                   vector, using a strict two-argument predicate
         member                    find an equal element and return a list tail
         memq                      find an eq element and return a list tail
+        remove                    a copy without the elements equal to a value
+        delete-dups               a copy with one of each group of equal
+                                  elements
         assoc                     find an association by a structurally equal
                                   key
         assq                      find an association by an eq key
+        alist-get                 the value under an eq key, or a default
+        plist-get                 the value after a key in a property list
+        plist-put                 a copy of a property list with one key set
         mapcar                    call a function on list or vector
                                   elements; collect results
         mapc                      call for effects; return the input
                                   sequence
+        seq-filter                the list of elements a predicate accepts
+        seq-find                  the first element a predicate accepts
+        seq-some                  the first non-nil value a predicate returns
+        seq-reduce                combine the elements into one value
         apply                     call with arguments spliced from a final
                                   list
 
@@ -106,6 +135,19 @@ VECTORS AND MAPS
         map-apply                 call on each key and value; collect
                                   results
 
+HASH TABLES
+        make-hash-table           an empty table, comparing keys with :test
+        hash-table-p              whether a value is a hash table
+        gethash                   the value under a key, or a default
+        puthash                   set the value under a key, in place
+        remhash                   remove a key, in place
+        clrhash                   remove every key, in place
+        maphash                   call a function on each key and value
+        hash-table-count          the number of entries
+        hash-table-test           the name of the comparison the table uses
+        hash-table-keys           the list of keys, oldest first
+        hash-table-values         the list of values, in the same order
+
 CHANGING A LIST BINDING
         add-to-list               prepend missing elements to a named list
         append-to-list            append elements to a named list
@@ -119,6 +161,10 @@ STRINGS AND TEXT
         split-string              split on whitespace or a literal separator
         string=                   whether two strings have equal contents
         string<                   compare strings lexicographically
+        string-prefix-p           whether a string begins with another
+        string-suffix-p           whether a string ends with another
+        string-search             the index of a literal text, or nil
+        string-replace            replace every occurrence of a literal text
         string-diff               one replacement turning BEFORE into AFTER
         upcase                    a copy with letters converted to uppercase
         downcase                  a copy with letters converted to lowercase
@@ -153,16 +199,19 @@ CALLING AND EVALUATING
         eval-string               read and evaluate the first expression in
                                   text
         eval-string-safe          evaluate text; return a success/error result
+        macroexpand               what a macro call expands to, unevaluated
 
-BINDINGS AND DOCUMENTATION
+BINDINGS, DEFINITIONS AND DOCUMENTATION
         boundp                    whether a symbol has a visible variable
                                   binding
         symbol-value              the visible value of a symbol
+        fboundp                   whether a symbol names a function or a macro
+        symbol-function           the function a symbol names, or nil
+        defalias                  give a function or a macro another name
         function-doc              the documentation of a named function
                                   or macro
         variable-doc              the documentation property of a variable
-        function-arglist          a Lisp function's parameter names and
-                                  markers
+        function-arglist          a function's parameter names and markers
         all-functions             sorted names in the function namespace
         all-macros                sorted names in the macro namespace
         all-variables             sorted visible variable names
@@ -182,6 +231,25 @@ FIBERS AND NON-LOCAL EXITS
         fiber-done-p              whether a fiber has finished
         throw                     send a tagged value to a matching catch
         signal                    raise a Lisp condition with associated data
+        error                     raise the condition error with a formatted
+                                  text
+
+MACROS
+    These are written in Lisp and expand into the forms below. A macro name
+    cannot be passed to funcall or apply. A place is the name of a variable:
+    lists are never changed in place, so (push 1 (car x)) has nothing to
+    change.
+
+        push                      put a value in front of the list in a
+                                  variable
+        pop                       take the first element off the list in a
+                                  variable
+        incf                      add to the number in a variable
+        decf                      subtract from the number in a variable
+        if-let                    bind variables while they are non-nil, then
+                                  choose a branch
+        when-let                  the same, with a body and no other branch
+        ignore-errors             evaluate a body, giving nil for an error
 
 SPECIAL FORMS
     These names are built into the evaluator. They cannot be treated as
@@ -251,7 +319,10 @@ ARGUMENTS AND VALUES
     Functions, macros and variables occupy separate namespaces. Closures
     capture lexical environments. Parameter lists accept required names,
     &optional names and one &rest name; t, nil and keywords are not valid
-    parameter names.
+    parameter names, and neither are other names that begin with &, such as
+    &key.
+
+    A macro and a function may have the same name; a call finds the macro.
 
     Numbers are f64 values. This interpreter does not have a separate
     arbitrary-precision integer type. A number is written with an
@@ -261,7 +332,7 @@ ARGUMENTS AND VALUES
     symbol. String positions and lengths count
     Unicode scalar values, not bytes or grapheme clusters. Sequence indices
     start at zero. Vectors and maps have literal syntax, and vector and
-    make-map build them; there is no make-hash-table.
+    make-map build them; hash tables come from make-hash-table alone.
 
 CURRENT BEHAVIOR
     This page describes Risp, rather than promising Emacs Lisp compatibility.
@@ -283,15 +354,24 @@ CURRENT BEHAVIOR
 
     Vectors and maps are never changed in place: vector-set, map-insert
     and map-delete return a new value and leave their argument as it was.
-    There is no aset or puthash, and map-delete is not destructive as it
+    There is no aset, and map-delete is not destructive as it
     is in Emacs's map.el. A map key is a string; a symbol key stands for
     its name, so 'a and "a" name the same entry. map-keys, map-pairs,
     map-do and map-apply pass keys as strings. Maps print, and are
     traversed, in sorted key order. mapp is nil for association lists.
     aref and vector-set signal args-out-of-range for an index that is not
-    a whole number inside the vector; elt returns nil instead. The
+    a whole number inside the vector; elt returns nil instead. A hash
+    table, like an atom, is the opposite: puthash, remhash and clrhash
+    change it for everyone who holds it. The
     elements of a vector literal and the values of a map literal are
     evaluated, so '[a b] is needed for a vector of symbols.
+
+    Lists cannot be changed in place either: plist-put, remove and
+    delete-dups return a new list, and the caller keeps it. In Emacs
+    plist-put and delete-dups may change the one they are given. plist-get,
+    plist-put and alist-get compare keys with eq, so a string is not found:
+    use assoc. A dotted list is an error for the functions that would have
+    to drop its end, remove, delete-dups, take and the seq- ones.
 
     read returns data: lists come back as cons lists, as if quoted, and
     nothing is evaluated. Its string must hold exactly one value; Emacs
@@ -342,9 +422,13 @@ CURRENT BEHAVIOR
     unwind-protect attempts its cleanup; a host-imposed execution budget
     can still prevent cleanup from finishing.
 
-    format supports %s, %S, %d, %f and %%. Both %s and %S currently use
+    format supports %s, %S, %d, %x, %X, %f and %%. Both %s and %S currently use
     display formatting. It copies backslashes literally; the reader handles
-    escapes in string literals. %d truncates a finite number toward zero.
+    escapes in string literals. %d, %x and %X truncate a finite number
+    toward zero. Between the % and the letter there can be - or 0, a width,
+    and for %s, %S and %f a precision: %-8s, %05d, %.2f. A width counts
+    characters, not columns of a screen. What is not a directive stays as it
+    is.
 
     string-to-number accepts exactly the numbers the reader reads, with
     whitespace around them; anything else, including inf, NaN and a number
@@ -352,10 +436,18 @@ CURRENT BEHAVIOR
     inside the string, negative ones counted from the end, as in Emacs: an
     index that is not an integer signals wrong-type-argument, and one
     outside the string, or START after END, signals args-out-of-range.
+    string-search and string-replace take literal text; Risp has no regular
+    expressions of its own.
+
+    The bitwise operations take whole numbers of at most 2^53 in magnitude,
+    past which an f64 does not hold every integer, and signal
+    args-out-of-range for a larger one. round takes a number halfway between
+    two integers away from zero; Emacs may give the even one.
 
 SEE ALSO
     (function-doc 'NAME), (variable-doc 'NAME), (function-arglist 'NAME),
     (all-functions), (all-macros), (all-variables)
 
 SOURCE
-    Primitive inventory and behavior reviewed against Risp 2935dd6.
+    The names listed are checked against the interpreter by its tests; the
+    behavior was reviewed for Risp 0.2.0.

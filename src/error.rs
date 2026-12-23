@@ -47,7 +47,8 @@ pub enum EvalError<T: LispContext> {
     DefunParamsAreNotAList,
     /// A parameter declaration contains a non-symbol value.
     DefunParamIsNotASymbol,
-    /// A parameter name is self-evaluating (`t`, `nil`, or a keyword).
+    /// A parameter name is self-evaluating (`t`, `nil`, or a keyword), or
+    /// begins with `&` without being `&optional` or `&rest`.
     DefunInvalidParameterName(String),
     /// `&rest` is not followed by exactly one parameter name.
     DefunRestMustHaveExactlyOneParam,

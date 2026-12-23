@@ -113,7 +113,7 @@ il rimando.
   [`utils.rs`], [Arità, grammatica dei parametri, legame degli argomenti, conversione dati → forme, mappatura errori → condizioni.],
   [`fuel.rs`], [Il meccanismo del carburante (@carburante). Non dipende da nulla e il valutatore non lo usa direttamente: serve all'host per implementare `consume_fuel`.],
   [`handshake.rs`], [`bootstrap_vm`: crea l'ambiente radice, installa le primitive e verifica che l'interprete funzioni.],
-  [`base/`], [Le 116 primitive indipendenti dall'host, in tredici moduli (@primitive-base).],
+  [`base/`], [Le 157 primitive indipendenti dall'host, in sedici moduli, e le sette macro del preludio (@primitive-base).],
   [`tests/`], [I test dell'interprete, eseguiti con il contesto `()`.],
 )
 
@@ -124,7 +124,7 @@ esempio, chiama direttamente anche `eval` e `Parser`.
 
 #canvas(height: 6.3cm)[
   #node(6.6cm, 0.4cm, 13.0cm, 0.7cm, [`handshake.rs` --- `bootstrap_vm`: la radice, le primitive, lo script di verifica])
-  #node(6.6cm, 1.6cm, 13.0cm, 0.7cm, [`base/` --- le 116 primitive di base, in tredici moduli], fill: paper)
+  #node(6.6cm, 1.6cm, 13.0cm, 0.7cm, [`base/` --- 157 primitive di base e 7 macro], fill: paper)
   #node(4.9cm, 2.8cm, 9.6cm, 0.7cm, [`eval.rs` --- il valutatore])
   #node(11.6cm, 2.8cm, 3.0cm, 0.7cm, [`parser.rs`])
   #node(1.65cm, 4.0cm, 3.1cm, 0.7cm, [`environment.rs`])
@@ -1660,7 +1660,8 @@ nell'ambiente corrente.
 Le tre forme costruiscono una `Lambda` e differiscono solo in ciò che ne fanno:
 `lambda` la restituisce, `defun` la lega nello spazio delle funzioni,
 `defmacro` in quello delle macro. In tutti e tre i casi l'ambiente catturato è
-quello corrente.
+quello corrente. `defun` e `defmacro` leggono la definizione con la stessa
+funzione, `parse_definition`, che serve anche al preludio (@preludio).
 
 La lista dei parametri è analizzata da `parse_lambda_params`, un piccolo
 automa a quattro stati che smista i simboli in tre gruppi:
@@ -1684,7 +1685,9 @@ automa a quattro stati che smista i simboli in tre gruppi:
 Un `&optional` fuori da `Required`, o un secondo `&rest`, è
 `DefunMisplacedParamMarker`; un `&rest` senza nome dopo, o con più di un nome,
 è `DefunRestMustHaveExactlyOneParam`; un parametro che non è un simbolo è
-`DefunParamIsNotASymbol`.
+`DefunParamIsNotASymbol`. Un altro nome che comincia con `&`, come `&key` o
+`&body`, è `DefunInvalidParameterName`: letto come un nome qualunque
+prenderebbe in silenzio un argomento per sé.
 
 `defun` considera docstring il terzo argomento solo se è una stringa #emph[e]
 dopo di esso ci sono altre forme: `(defun f () "ciao")` è una funzione che
@@ -2504,7 +2507,7 @@ quota: il lavoro normale ne usa una frazione minima.
   [primitive di base che scorrono liste], [un'unità per cella, pagata quando la cella viene raggiunta: `expect_list` (e quindi `mapcar` e le altre che copiano la lista), `length`, `nth`, `elt`, `last`, `nthcdr`, `memq`, `assq` camminano sulle celle e si fermano in tempo su una lista enorme],
   [`equal`, e il confronto dentro `member`, `assoc` e le primitive sulle liste], [un'unità per coppia di nodi confrontati, pagata durante il confronto: due atomi costano 1, due liste uguali di mille numeri 2001 (celle, elementi e il `nil` finale); il confronto si ferma alla prima differenza. Una cella di `member` o `assoc` costa quindi almeno un'unità],
   [`add-to-list`, `append-to-list`, `remove-from-list`], [un'unità per cella e i nodi di ogni confronto, tutte pagate prima di cambiare la variabile: un budget che finisce la lascia com'era],
-  [primitive sulle stringhe], [un'unità per byte delle stringhe ricevute, prima del lavoro: `concat`, `string-join` (anche i separatori), `substring`, `string=`, `string<`, `string-diff`, `upcase`, `downcase`, le tre `string-trim`, `split-string`, `string-to-number`, `intern`, `symbol-name`. `make-string` e `format`, che possono produrre molto più di quanto ricevono, pagano i byte del risultato: `make-string` prima di allocare],
+  [primitive sulle stringhe], [un'unità per byte delle stringhe ricevute, prima del lavoro: `concat`, `string-join` (anche i separatori), `substring`, `string=`, `string<`, `string-diff`, `upcase`, `downcase`, le tre `string-trim`, `split-string`, `string-to-number`, `intern`, `symbol-name`. le ricerche e i confronti letterali; `make-string`, `format` e `string-replace`, che possono produrre molto più di quanto ricevono, pagano i byte del risultato: `make-string` e `string-replace` prima di allocare],
   [mappe, vettori, JSON, `read` e `prin1-to-string`], [in proporzione agli elementi o alla lunghezza del testo],
   [primitive dell'editor], [alcune addebitano ciò che scorrono (testo, percorsi, candidati di completamento)],
 )
@@ -2774,13 +2777,14 @@ Una primitiva sta in `base/` se avrebbe lo stesso significato in un Lisp senza
 editor: il criterio è poterla scrivere contro `T: LispContext` senza sapere che
 cosa sia `T`. Ogni modulo ha una funzione `install(into: &Registry<T>)` che
 registra le proprie primitive; `setup_base_env` è soltanto l'elenco dei moduli,
-in ordine alfabetico.
+in ordine alfabetico, seguito dal preludio.
 
 #estratto("base/mod.rs")[
 ```rust
-pub(crate) struct Registry<'a, T: LispContext> { env: &'a Arc<Env<T>> }
-impl<T: LispContext> Registry<'_, T> {
-    pub(crate) fn function(&self, name: &str, pointer: LispPrimitive<T>, doc: &'static str) {
+pub struct Registry<'a, T: LispContext> { env: &'a Arc<Env<T>> }
+impl<'a, T: LispContext> Registry<'a, T> {
+    pub fn new(env: &'a Arc<Env<T>>) -> Self { Self { env } }
+    pub fn function(&self, name: &str, pointer: LispPrimitive<T>, doc: &'static str) {
         self.env.set_function(name.into(), LispExp::primitive(pointer, Some(doc.into())));
     }
 }
@@ -2790,20 +2794,42 @@ impl<T: LispContext> Registry<'_, T> {
 #ref-table(
   columns: (auto, auto, 1fr),
   header: ([Modulo], [N.], [Primitive]),
+  [`associations`], [3], [`plist-get`, `plist-put`, `alist-get`],
   [`atoms`], [5], [`make-atom`, `deref`, `reset`, `compare-and-set`, `swap`],
   [`collections`], [16], [`vector`, `make-vector`, `aref`, `vector-set`, `make-map`, `mapp`, `map-elt`, `map-contains-key`, `map-insert`, `map-delete`, `map-keys`, `map-values`, `map-pairs`, `map-length`, `map-do`, `map-apply`],
   [`comparisons`], [7], [`=`, `<`, `>`, `<=`, `>=`, `max`, `min`],
   [`fibers`], [2], [`resume`, `fiber-done-p`],
-  [`functions`], [8], [`funcall`, `eval`, `eval-string`, `eval-string-safe`, `throw`, `signal`, `function-doc`, `variable-doc`],
-  [`inspect`], [6], [`boundp`, `symbol-value`, `function-arglist`, `all-functions`, `all-macros`, `all-variables`],
+  [`functions`], [11], [`funcall`, `eval`, `eval-string`, `eval-string-safe`, `throw`, `signal`, `error`, `defalias`, `macroexpand`, `function-doc`, `variable-doc`],
+  [`hash_tables`], [11], [`make-hash-table`, `gethash`, `puthash`, `remhash`, `clrhash`, `maphash`, `hash-table-count`, `hash-table-p`, `hash-table-test`, `hash-table-keys`, `hash-table-values`],
+  [`inspect`], [8], [`boundp`, `symbol-value`, `fboundp`, `symbol-function`, `function-arglist`, `all-functions`, `all-macros`, `all-variables`],
   [`json`], [2], [`json-parse-string`, `json-serialize`],
   [`lists`], [23], [`car`, `cdr`, `cons`, `list`, `nth`, `nthcdr`, `last`, `length`, `append`, `reverse`, `sort`, `member`, `memq`, `assoc`, `assq`, `elt`, `mapcar`, `mapc`, `apply`, `identity`, `add-to-list`, `append-to-list`, `remove-from-list`],
-  [`math`], [10], [`+`, `-`, `*`, `/`, `mod`, `%`, `abs`, `floor`, `1+`, `1-`],
+  [`math`], [20], [`+`, `-`, `*`, `/`, `mod`, `%`, `abs`, `floor`, `ceiling`, `round`, `truncate`, `sqrt`, `expt`, `logand`, `logior`, `logxor`, `lognot`, `ash`, `1+`, `1-`],
   [`predicates`], [14], [`eq`, `eql`, `equal`, `null`, `not`, `consp`, `listp`, `stringp`, `numberp`, `symbolp`, `functionp`, `vectorp`, `zerop`, `atom`],
   [`readable`], [3], [`read`, `prin1-to-string`, `readablep`],
-  [`strings`], [18], [`concat`, `string-join`, `substring`, `string=`, `string<`, `string-diff`, `upcase`, `downcase`, `string-trim`, `string-trim-left`, `string-trim-right`, `format`, `make-string`, `number-to-string`, `string-to-number`, `symbol-name`, `intern`, `split-string`],
+  [`sequences`], [8], [`remove`, `delete-dups`, `take`, `number-sequence`, `seq-filter`, `seq-find`, `seq-some`, `seq-reduce`],
+  [`strings`], [22], [`concat`, `string-join`, `substring`, `string=`, `string<`, `string-diff`, `string-prefix-p`, `string-suffix-p`, `string-search`, `string-replace`, `upcase`, `downcase`, `string-trim`, `string-trim-left`, `string-trim-right`, `format`, `make-string`, `number-to-string`, `string-to-number`, `symbol-name`, `intern`, `split-string`],
   [`symbols`], [2], [`put`, `get`],
 )
+
+Un host registra le sue primitive con gli stessi strumenti: il modulo pubblico
+`risp::native` espone `Registry`, `charge` e le funzioni `expect_*` descritte
+qui sotto.
+
+== Il preludio <preludio>
+
+Le macro di base (`push`, `pop`, `incf`, `decf`, `if-let`, `when-let`,
+`ignore-errors`) sono scritte in Lisp, in `base/prelude.lisp`, incluso nella
+libreria con `include_str!`. `base/prelude.rs` legge il file e lega ogni
+definizione come farebbe `defmacro`, senza valutare nulla: per questo
+`setup_base_env` non ha bisogno di un contesto, e il file può contenere solo
+`defmacro`.
+
+Le macro non catturano la radice che le contiene, ma un ambiente loro con le
+sole funzioni che usano mentre si espandono (`USED`). Catturare la radice
+creerebbe un ciclo di `Arc`, e nessun ambiente verrebbe più rilasciato; così,
+inoltre, un programma che ridefinisce `reverse` non cambia il significato di
+`if-let`. L'espansione invece è valutata dove la macro è chiamata.
 
 == Gli strumenti comuni
 
@@ -2814,7 +2840,9 @@ primitive ripetitive, così una famiglia intera è una riga per primitiva:
   columns: (3.0cm, 1fr),
   header: ([Macro], [Che primitiva genera]),
   [`predicate!`], [Un argomento; `t` se corrisponde a un pattern (o, con `not`, se non corrisponde). `consp`, `stringp`, `atom` e simili.],
-  [`number_op!`, `string_op!`], [Un argomento numerico o stringa a cui si applica un metodo di `f64` o di `String` (`abs`, `floor`, `upcase`).],
+  [`number_op!`, `string_op!`], [Un argomento numerico o stringa a cui si applica un metodo di `f64` o di `String` (`abs`, `upcase`).],
+  [`to_integer!`], [Un numero arrotondato con un metodo di `f64`, senza zero negativo (`floor`, `ceiling`, `round`, `truncate`).],
+  [`fold_bits!`], [Interi combinati bit per bit (`logand`, `logior`, `logxor`).],
   [`fold_numbers!`], [Almeno un argomento; piega i numeri con un metodo (`max`, `min`).],
   [`name_list!`], [Nessun argomento; la lista ordinata dei nomi di uno spazio (`all-functions`).],
   [`raise!`], [Due argomenti; restituisce un `Err` con quei due campi (`throw`, `signal`).],
@@ -2824,12 +2852,16 @@ primitive ripetitive, così una famiglia intera è una riga per primitiva:
 Le funzioni di aiuto leggono gli argomenti in modo uniforme:
 
 - `expect_number` ed `expect_string` restituiscono il valore o
-  `WrongArgumentType` con il nome del tipo atteso;
+  `WrongArgumentType` con il nome del tipo atteso; `expect_integer` rifiuta
+  anche un numero con la virgola, con `(integerp VALORE)` come Emacs;
 - `expect_list` accetta una lista o `nil`, ne copia gli elementi in un vettore
   e #emph[addebita un'unità di carburante per cella] (`charge`), pagata quando
   la cella viene raggiunta: un budget che finisce ferma la visita lì;
 - `expect_list_or_vector` fa lo stesso e accetta anche un vettore: la usano
   `mapcar`, `mapc` e `string-join`;
+- `each_element` percorre una lista propria o un vettore senza copiarli e si
+  ferma quando glielo si dice, così `seq-find` paga solo ciò che guarda; una
+  coda puntata è un errore. La usano le primitive di `sequences`;
 - `call_callable` chiama una lambda, una primitiva o un simbolo (@chiamate);
 - `find_member` e `find_assoc` sono il cuore di `member`/`memq` e di
   `assoc`/`assq`: camminano sulle celle senza copiare la lista, con un'unità
@@ -2846,6 +2878,12 @@ Le funzioni di aiuto leggono gli argomenti in modo uniforme:
   columns: (4.4cm, 1fr),
   header: ([Primitive], [Comportamento]),
   [`+ - * /`], [Tutto in `f64`: `(/ 1 3)` vale `0.333…`; per una divisione intera si usa `floor`. `(- x)` cambia segno, `(/ x)` è il reciproco; dividere per zero è un `RuntimeMessage`, non un infinito.],
+  [`round`], [A metà fra due interi si allontana da zero: `(round 2.5)` vale 3, `(round -2.5)` vale -3.],
+  [`logand`, `logior`, `logxor`, `lognot`, `ash`], [Interi fino a $2^53$ in valore assoluto, oltre i quali un `f64` non li rappresenta tutti; uno più grande segnala `args-out-of-range`. I negativi valgono in complemento a due.],
+  [`plist-get`, `plist-put`, `alist-get`], [Confrontano con `eq`: una stringa non si trova mai. `plist-put` restituisce una lista nuova, che condivide le celle dopo il valore cambiato.],
+  [`remove`, `delete-dups`], [Restituiscono una copia dello stesso tipo, lista o vettore; confrontano con `equal`. `delete-dups` tiene gli elementi visti in una `HashTable`, quindi non confronta ogni coppia.],
+  [`number-sequence`], [Ogni numero è `FROM + n * STEP`, non una somma ripetuta: gli arrotondamenti non si accumulano.],
+  [`string-search`, `string-replace`], [Testo letterale. L'indice è in caratteri. La lunghezza del risultato di `string-replace` è calcolata e pagata prima di allocare.],
   [`mod`, `%`], [La stessa funzione: il segno del risultato segue il divisore, `(% -7 2)` vale 1.],
   [`car`, `cdr`], [Su `nil` restituiscono `nil`; su una lista puntata `cdr` restituisce la coda.],
   [`nth`, `elt`], [Indice fuori dai limiti o negativo: `nil`. `elt` funziona anche su vettori e stringhe.],
@@ -2857,7 +2895,7 @@ Le funzioni di aiuto leggono gli argomenti in modo uniforme:
   [`make-map`, `map-elt`, `map-insert`, `map-delete`], [Una chiave è una stringa o un simbolo, che vale per il suo nome, come nel lettore. `map-insert` e `map-delete` restituiscono una copia; l'argomento non cambia.],
   [`map-keys`, `map-values`, `map-pairs`, `map-do`, `map-apply`], [Ordine delle chiavi, stringhe comprese; un'unità di carburante per voce. Le chiavi arrivano come stringhe.],
   [`substring`], [Indici in caratteri, negativi contati dalla fine; `nil` vale il default. Come in Emacs, un indice non intero segnala `wrong-type-argument` con dati `(integerp INDICE)`, uno fuori dalla stringa, o `START` dopo `END`, `args-out-of-range` con dati `(STRINGA START END)`.],
-  [`format`], [`%s`/`%S` (come `lisp_display`), `%d` (tronca a intero), `%f`, `%%`; meno argomenti del necessario è un errore. Le barre rovesciate della stringa di formato sono copiate così come sono: gli escape li ha già decodificati il lettore.],
+  [`format`], [`%s`/`%S` (come `lisp_display`), `%d`, `%x` e `%X` (troncano a intero), `%f`, `%%`; fra `%` e la lettera `-` o `0`, una larghezza in caratteri e, per `%s` e `%f`, una precisione. Larghezza e precisione arrivano a 10 000. Ciò che non è una direttiva resta com'è; meno argomenti del necessario è un errore. Le barre rovesciate della stringa di formato sono copiate così come sono: gli escape li ha già decodificati il lettore.],
   [`make-string`], [`(make-string N "x")` ripete il #emph[primo carattere] della stringa N volte. Paga un'unità per byte del risultato prima di allocare.],
   [`string-to-number`], [Legge con il lexer del lettore (`read_number`): solo i numeri finiti che il lettore leggerebbe, con spazi intorno. Ogni altro testo vale 0, compresi `inf`, `NaN`, `1e309` e un numero seguito da altro testo.],
   [`split-string`], [Senza separatori divide sugli spazi bianchi e scarta i pezzi vuoti; con una stringa vuota divide in caratteri; altrimenti divide sulle occorrenze letterali della stringa data (`"::"` è un solo separatore di due caratteri, non due separatori).],
@@ -2869,7 +2907,9 @@ Le funzioni di aiuto leggono gli argomenti in modo uniforme:
   [`prin1-to-string`, `readablep`], [Scrivono con `write_readable`. Ciò che non si rilegge fa segnalare `wrong-type-argument` con dati `(readablep PARTE)` alla prima e restituire `nil` alla seconda. Un'unità di carburante per byte scritto.],
   [`eval`, `eval-string`], [Valutano nell'ambiente del #emph[chiamante]: `(let ((x 5)) (eval 'x))` vale 5. `eval-string` valuta solo la prima espressione.],
   [`boundp`, `symbol-value`], [Guardano lo spazio delle variabili dall'ambiente del chiamante.],
-  [`function-arglist`], [La lista dei parametri come stringhe, con `&optional` e `&rest`.],
+  [`function-arglist`], [La lista dei parametri come stringhe, con `&optional` e `&rest`; quelli di una primitiva sono letti dalla firma con cui comincia la docstring.],
+  [`defalias`], [Dato un nome, lega un simbolo che lo nomina: segue le ridefinizioni. Una macro è legata com'è in quel momento. Il legame va dove lo metterebbe `defun`.],
+  [`macroexpand`], [Espande con `expand_macro`, la stessa funzione del valutatore, finché in testa c'è una macro.],
   [`put`, `get`], [La tabella delle proprietà nella radice (@proprieta).],
   [`add-to-list`, `append-to-list`, `remove-from-list`], [Ricevono il #emph[simbolo] della lista, calcolano una nuova lista e aggiornano con `update_variable` il legame visibile più vicino (@come-lega). Celle e confronti sono pagati prima di cambiare la variabile.],
 )
@@ -2880,17 +2920,19 @@ Le funzioni di aiuto leggono gli argomenti in modo uniforme:
   `base/mod.rs` e aggiungi la sua `install` a `setup_base_env`.
 + Scrivi la docstring come `const`. La prima riga #emph[deve] essere la firma
   seguita da una frase, nella forma `(nome ARG &optional ALTRO): cosa fa.`: è
-  ciò che mostra `describe-function`, e i test sulla documentazione lo
-  verificano.
+  ciò che mostrano `describe-function` e `function-arglist`, e
+  `index_tests.rs` verifica che la primitiva rifiuti un argomento in meno o in
+  più di quelli dichiarati lì.
 + Scrivi la funzione con la firma di `LispPrimitive<T>`. Controlla l'arità con
-  `exact_arity` o `some_arguments`, i tipi restituendo `WrongArgumentType`.
+  `exact_arity`, `arity_between` o `some_arguments`, i tipi restituendo `WrongArgumentType`.
 + Restituisci le liste con `LispExp::proper_list`, mai con `LispExp::form`.
 + Se scorri una lista, usa `expect_list` (o addebita con `ctx.consume_fuel`):
   altrimenti un ciclo che chiama la primitiva sfugge al limite.
 + Se allochi in base a un numero ricevuto dall'utente, limita il numero.
 + Per un errore con un nome proprio, restituisci `EvalError::Signal`.
 + Registra con `into.function(nome, puntatore, DOC)` nella `install` del modulo
-  e aggiungi i test in `tests/`.
+  e aggiungi i test in `tests/`. Aggiungi il nome a `man/risp-base-index.txt`:
+  un test confronta l'indice con ciò che è installato.
 
 // ===========================================================================
 = Differenze da Emacs Lisp <differenze>
@@ -2925,7 +2967,7 @@ codice da Emacs deve conoscerle.
   [`read`], [Solo da una stringa, che deve contenere un solo valore.], [Anche da buffer e marcatori; ignora ciò che segue il primo valore.],
   [JSON], [`false` e `null` sono i simboli `false` e `null`; `nil`, le liste e gli altri simboli non si scrivono; le chiavi escono ordinate.], [`:false` e `:null` per difetto, scelti con `:false-object` e `:null-object`; `nil` si scrive come `{}`; liste associative e plist diventano oggetti.],
   [`prin1-to-string`], [Rifiuta funzioni, atomi, fiber, infiniti, NaN e simboli che non si rileggono, segnalando `wrong-type-argument`.], [Scrive `#<...>` e non fallisce; i simboli si scrivono con `\` davanti ai caratteri speciali.],
-  [Vettori e mappe], [Immutabili: niente `aset` né `puthash`; `vector-set`, `map-insert` e `map-delete` restituiscono una copia. Gli elementi di `[...]` sono valutati.], [`aset` e `puthash` modificano sul posto; `map-delete` di map.el è distruttivo; `[...]` è una costante.],
+  [Vettori e mappe], [Immutabili: niente `aset`; `vector-set`, `map-insert` e `map-delete` restituiscono una copia. Gli elementi di `[...]` sono valutati.], [`aset` modifica sul posto; `map-delete` di map.el è distruttivo; `[...]` è una costante.],
 )
 
 // ===========================================================================

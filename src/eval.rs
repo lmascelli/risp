@@ -659,32 +659,9 @@ fn eval_special_form_or_call_step<T: LispContext>(
             if args.len() < 3 {
                 return Err(EvalError::DefunNotCorrectExpression);
             }
-            if let LispExp::Symbol(func_name) = &args[0] {
-                let mut body_index = 2;
-                let mut doc = None;
-                let (params, optionals, rest) = parse_lambda_params(&args[1])?;
-
-                if let LispExp::String(doc_string) = &args[2]
-                    && args.len() > 3
-                {
-                    doc = Some(Arc::new(doc_string.to_string()));
-                    body_index = 3;
-                }
-
-                let lambda = Lambda {
-                    params,
-                    optionals,
-                    rest,
-                    body: args[body_index..].to_vec(),
-                    env: env.clone(),
-                    doc,
-                };
-                env.bind_function(func_name.clone(), LispExp::lambda(lambda));
-
-                Ok(EvalStep::Done(LispExp::symbol(func_name.to_string())))
-            } else {
-                Err(EvalError::DefunNameMustBeASymbol)
-            }
+            let (name, lambda) = parse_definition(args, &env)?;
+            env.bind_function(name.clone(), LispExp::lambda(lambda));
+            Ok(EvalStep::Done(LispExp::symbol(name.to_string())))
         }
 
         "lambda" => {
@@ -1171,32 +1148,11 @@ fn eval_special_form_or_call_step<T: LispContext>(
         // Bind unevaluated syntax; evaluate the expansion in the caller's environment.
         "defmacro" => {
             if args.len() < 2 {
-                Err(EvalError::DefunNotCorrectExpression)
-            } else {
-                if let LispExp::Symbol(macro_name) = &args[0] {
-                    let (params, optionals, rest) = parse_lambda_params(&args[1])?;
-                    // A leading string is the docstring when a body follows, as
-                    // in defun; alone it is the body.
-                    let (doc, body) = match &args[2..] {
-                        [LispExp::String(doc), body @ ..] if !body.is_empty() => {
-                            (Some(Arc::new(doc.to_string())), body)
-                        }
-                        body => (None, body),
-                    };
-                    let lambda = Lambda {
-                        params,
-                        optionals,
-                        rest,
-                        body: body.to_vec(),
-                        env: env.clone(),
-                        doc,
-                    };
-                    env.bind_macro(macro_name.clone(), LispExp::lambda(lambda));
-                    Ok(EvalStep::Done(LispExp::symbol(macro_name.to_string())))
-                } else {
-                    Err(EvalError::DefunNameMustBeASymbol)
-                }
+                return Err(EvalError::DefunNotCorrectExpression);
             }
+            let (name, lambda) = parse_definition(args, &env)?;
+            env.bind_macro(name.clone(), LispExp::lambda(lambda));
+            Ok(EvalStep::Done(LispExp::symbol(name.to_string())))
         }
 
         // Comma inserts a value and comma-at splices a list at the active
@@ -1211,6 +1167,49 @@ fn eval_special_form_or_call_step<T: LispContext>(
 
         _ => eval_macro_or_function_call_step(head, form, args, env, ctx, permitted),
     }
+}
+
+/// The name and the closure over `env` that `args`, what follows `defun` or
+/// `defmacro`, defines: `NAME PARAMETERS [DOCSTRING] BODY...`, at least the
+/// first two. A leading string is the docstring when a body follows it;
+/// alone it is the body.
+pub(crate) fn parse_definition<'a, T: LispContext>(
+    args: &'a [LispExp<T>],
+    env: &Arc<Env<T>>,
+) -> Result<(&'a Arc<String>, Lambda<T>), EvalError<T>> {
+    let LispExp::Symbol(name) = &args[0] else {
+        return Err(EvalError::DefunNameMustBeASymbol);
+    };
+    let (params, optionals, rest) = parse_lambda_params(&args[1])?;
+    let (doc, body) = match &args[2..] {
+        [LispExp::String(doc), body @ ..] if !body.is_empty() => {
+            (Some(Arc::new(doc.to_string())), body)
+        }
+        body => (None, body),
+    };
+    let lambda = Lambda {
+        params,
+        optionals,
+        rest,
+        body: body.to_vec(),
+        env: env.clone(),
+        doc,
+    };
+    Ok((name, lambda))
+}
+
+/// What the macro `definition` turns `args`, unevaluated data, into.
+pub(crate) fn expand_macro<T: LispContext>(
+    definition: &Lambda<T>,
+    args: &[LispExp<T>],
+    ctx: &T,
+) -> Result<LispExp<T>, EvalError<T>> {
+    let frame = bind_lambda_args(definition, args)?;
+    let mut expansion = LispExp::nil();
+    for form in &definition.body {
+        expansion = eval(form, frame.clone(), ctx)?;
+    }
+    Ok(expansion)
 }
 
 /// Parses a single `let`/`let*` binding, which is either `(SYMBOL
@@ -1255,12 +1254,7 @@ fn eval_macro_or_function_call_step<T: LispContext>(
             return Ok(EvalStep::TailCall(expansion, env));
         }
         let macro_args: Vec<_> = args.iter().map(form_to_data).collect();
-        let expand_frame = bind_lambda_args(&macro_lambda, &macro_args)?;
-
-        let mut expansion = LispExp::nil();
-        for body_form in &macro_lambda.body {
-            expansion = eval(body_form, expand_frame.clone(), ctx)?;
-        }
+        let mut expansion = expand_macro(&macro_lambda, &macro_args, ctx)?;
 
         if cache {
             // Kept as code: evaluating a data list would convert it again,

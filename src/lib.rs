@@ -22,8 +22,9 @@
 //! assert_eq!(eval(&form, env, &Host).unwrap(), LispExp::number(42.0));
 //! ```
 //!
-//! Register native functions with [`Env::set_function`] and [`LispExp::primitive`];
-//! [`LispPrimitive`] includes a complete example. Use [`call_callable`] to invoke
+//! Register native functions with [`native::Registry`], or with
+//! [`Env::set_function`] and [`LispExp::primitive`]; both [`native::Registry`]
+//! and [`LispPrimitive`] include a complete example. Use [`call_callable`] to invoke
 //! callbacks from Rust with already evaluated arguments. [`bootstrap_vm`] also
 //! runs a diagnostic script, whose bindings stay local to it; the example above
 //! initializes an environment without that script.
@@ -57,6 +58,7 @@ pub use context::LispContext;
 pub use environment::{Env, VARIABLE_DOCUMENTATION};
 pub use error::EvalError;
 pub use eval::{eval, resume_frames};
+use eval::{expand_macro, parse_definition};
 pub use fuel::measure;
 pub use fuel::{DEFAULT_FUEL, FuelMeter, FuelScope, set_remaining};
 use hash_table::SharedHashTable;
@@ -69,16 +71,26 @@ use types::{
     ConsCell, ConsIter, FiberState, LispMap, LispVec, SharedAtom, SharedFiber, SharedThreadHandle,
 };
 pub use types::{FiberStatus, Frame, Lambda, LispNative, LispPrimitive};
+pub use utils::{arity_between, exact_arity, some_arguments};
 use utils::{
     bind_lambda_args, condition_matches, data_to_form, error_data, error_symbol, is_container,
     parse_lambda_params, push_binding, take_container,
 };
-pub use utils::{exact_arity, some_arguments};
 
 mod base;
 mod handshake;
 pub use base::{call_callable, lisp_display, setup_base_env};
 pub use handshake::bootstrap_vm;
+
+/// What the base primitives are written with, for a host's own: the
+/// registry, and the checks and fuel charges of their arguments. The arity
+/// checks are [`exact_arity`], [`arity_between`] and [`some_arguments`].
+pub mod native {
+    pub use crate::base::{
+        Registry, charge, expect_integer, expect_list, expect_list_or_vector, expect_number,
+        expect_string,
+    };
+}
 
 #[cfg(test)]
 use parser::Token;

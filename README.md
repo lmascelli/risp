@@ -21,8 +21,8 @@ assert_eq!(eval(&form, env, &Host).unwrap(), LispExp::number(42.0));
 
 `LispContext` is where the host plugs in: fuel, diagnostics, the start of a
 spawned thread. The crate documentation (`cargo doc --open`) covers native
-functions, `call_callable` for callbacks, and fuel metering with
-`FuelMeter`.
+functions and what `risp::native` offers to write them, `call_callable` for
+callbacks, and fuel metering with `FuelMeter`.
 
 ## Limits today
 
@@ -46,8 +46,8 @@ functions, `call_callable` for callbacks, and fuel metering with
 
 ## Documentation
 
-- `man/risp-base-index.txt`: every base function and special form, and the
-  behavior that differs from Emacs Lisp. The same text is
+- `man/risp-base-index.txt`: every base function, macro and special form,
+  and the behavior that differs from Emacs Lisp. The same text is
   `risp::BASE_FUNCTION_INDEX`.
 - `doc/architettura-interprete.typ` (Italian): how the interpreter works.
   Some sections still describe older code; RISP-22 in `doc/todo.txt` lists

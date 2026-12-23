@@ -20,6 +20,25 @@ pub fn exact_arity<T: LispContext>(args: &[LispExp<T>], count: usize) -> Result<
     Ok(())
 }
 
+/// Require at least `min` arguments and at most `max`.
+///
+/// # Errors
+///
+/// Returns [`EvalError::WrongNumberOfArguments`] with the bound the count violates.
+pub fn arity_between<T: LispContext>(
+    args: &[LispExp<T>],
+    min: usize,
+    max: usize,
+) -> Result<(), EvalError<T>> {
+    if args.len() < min || args.len() > max {
+        return Err(EvalError::WrongNumberOfArguments {
+            expected: if args.len() < min { min } else { max },
+            got: args.len(),
+        });
+    }
+    Ok(())
+}
+
 /// Require at least one argument.
 ///
 /// # Errors
@@ -171,7 +190,8 @@ pub(super) type LambdaParams = (Vec<Name>, Vec<Name>, Option<Name>);
 
 /// Parse required, optional, and rest parameter names, validating marker order.
 /// Accept nil as the empty list, including after macro argument conversion.
-/// Reject self-evaluating symbols, which cannot be read as lexical bindings.
+/// Reject self-evaluating symbols, which cannot be read as lexical bindings,
+/// and names that begin with `&` and are not one of the two markers.
 pub(super) fn parse_lambda_params<T: LispContext>(
     parameters: &LispExp<T>,
 ) -> Result<LambdaParams, EvalError<T>> {
@@ -213,6 +233,11 @@ pub(super) fn parse_lambda_params<T: LispContext>(
                     return Err(EvalError::DefunMisplacedParamMarker);
                 }
                 mode = Mode::Rest;
+            }
+            // `&key` and the other markers of Common Lisp are not supported:
+            // read as names, they would take an argument each in silence.
+            marker if marker.starts_with('&') => {
+                return Err(EvalError::DefunInvalidParameterName(name.to_string()));
             }
             _ => match mode {
                 Mode::Required => required.push(canonical(name.clone())),

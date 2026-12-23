@@ -165,8 +165,8 @@ fn primitive_function_doc<T: LispContext>(
         if let LispExp::Symbol(func_name) = &args[0] {
             // A macro is documented like a function; a function of the same
             // name keeps its own documentation.
-            let found = env
-                .function(func_name)
+            let found = resolve_function(func_name, &env)
+                .ok()
                 .or_else(|| env.macro_binding(func_name));
             if let Some(func) = found {
                 match func {
@@ -272,12 +272,103 @@ const SIGNAL_DOC: &str = "(signal SYMBOL DATA): Raise the error condition SYMBOL
 
 raise!(primitive_signal, Signal { symbol, data });
 
+const ERROR_DOC: &str = "(error STRING &rest OBJECTS): Signal the condition `error' with the \
+                 text `format' makes of STRING and OBJECTS. A `condition-case' handler \
+                 receives (error TEXT) in its variable. For a condition with a name of \
+                 its own, which a handler can tell from the others, use `signal'.\n\n\
+                 Example:\n\
+                 (condition-case e (error \"No %s here\" 'key) (error (car (cdr e))))\n\
+                 => \"No key here\"";
+
+fn primitive_error<T: LispContext>(
+    args: &[LispExp<T>],
+    env: Arc<Env<T>>,
+    ctx: &T,
+) -> Result<LispExp<T>, EvalError<T>> {
+    let text = strings::primitive_format(args, env, ctx)?;
+    Err(EvalError::Signal {
+        symbol: LispExp::symbol("error".into()),
+        data: LispExp::proper_list(vec![text]),
+    })
+}
+
+const DEFALIAS_DOC: &str = "(defalias SYMBOL DEFINITION): Make SYMBOL another name for DEFINITION, \
+                 a function or the name of a function or of a macro, and return SYMBOL. \
+                 SYMBOL is bound where a `defun' in the same place would bind it.\n\n\
+                 Given a function's name, SYMBOL follows it: when that function is defined \
+                 again, SYMBOL calls the new one, and it can be named before it exists. A \
+                 macro is taken as it is now.\n\n\
+                 Example:\n\
+                 (defalias 'first 'car)\n\
+                 (first '(1 2 3)) => 1";
+
+fn primitive_defalias<T: LispContext>(
+    args: &[LispExp<T>],
+    env: Arc<Env<T>>,
+    _ctx: &T,
+) -> Result<LispExp<T>, EvalError<T>> {
+    exact_arity(args, 2)?;
+    let name = expect_symbol(&args[0])?;
+    match &args[1] {
+        LispExp::Symbol(target) if !args[1].is_nil() => {
+            let definition = env.macro_binding(target);
+            match definition.filter(|_| env.function(target).is_none()) {
+                Some(definition) => env.bind_macro(name.clone(), definition),
+                None => env.bind_function(name.clone(), args[1].clone()),
+            }
+        }
+        LispExp::Lambda(_) | LispExp::Primitive { .. } | LispExp::Native { .. } => {
+            env.bind_function(name.clone(), args[1].clone());
+        }
+        other => {
+            return Err(EvalError::WrongArgumentType {
+                expected: "Function".into(),
+                got: other.clone(),
+            });
+        }
+    }
+    Ok(args[0].clone())
+}
+
+const MACROEXPAND_DOC: &str = "(macroexpand FORM): Return what FORM, a list that calls a macro, \
+                 expands to, without evaluating it. When that calls a macro in turn it is \
+                 expanded too, until the result does not; the calls inside it stay as they \
+                 are. Any other FORM is returned as it is.\n\n\
+                 Example:\n\
+                 (defmacro twice (form) (list 'progn form form))\n\
+                 (macroexpand '(twice (f))) => (progn (f) (f))";
+
+fn primitive_macroexpand<T: LispContext>(
+    args: &[LispExp<T>],
+    env: Arc<Env<T>>,
+    ctx: &T,
+) -> Result<LispExp<T>, EvalError<T>> {
+    exact_arity(args, 1)?;
+    let mut form = form_to_data(&args[0]);
+    loop {
+        let LispExp::Cons(call) = &form else {
+            return Ok(form);
+        };
+        let LispExp::Symbol(name) = &call.car else {
+            return Ok(form);
+        };
+        let Some(LispExp::Lambda(definition)) = env.macro_binding(name) else {
+            return Ok(form);
+        };
+        let arguments = expect_list(&call.cdr, ctx)?;
+        form = form_to_data(&expand_macro(&definition, &arguments, ctx)?);
+    }
+}
+
 /// Register this module's primitives and Lisp docstrings.
 pub(super) fn install<T: LispContext>(into: &Registry<T>) {
     into.function("funcall", primitive_funcall, FUNCALL_DOC);
     into.function("eval", primitive_eval, EVAL_DOC);
     into.function("throw", primitive_throw, THROW_DOC);
     into.function("signal", primitive_signal, SIGNAL_DOC);
+    into.function("error", primitive_error, ERROR_DOC);
+    into.function("defalias", primitive_defalias, DEFALIAS_DOC);
+    into.function("macroexpand", primitive_macroexpand, MACROEXPAND_DOC);
     into.function("eval-string", primitive_eval_string, EVAL_STRING_DOC);
     into.function(
         "eval-string-safe",
