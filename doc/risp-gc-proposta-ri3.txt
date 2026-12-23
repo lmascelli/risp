@@ -1,0 +1,174 @@
+PROPOSTA PER GC-RISP: AMBIENTI CON CHIAVI INTERNATE E FRAME PICCOLI (RI-3)
+=========================================================================
+
+Solo progettazione: nessuna patch e nessun cambiamento. Base letta, in sola
+lettura: main c08af78 (GitHub) e gc-risp 70edf77. Le misure vengono da un
+prototipo isolato, che non dipende da risp, e dal main compilato in una
+copia temporanea.
+
+
+PROBLEMA (MAIN)
+---------------
+
+- Ogni frame e un Env con tre RwLock<HashMap<String, LispExp>> (variabili,
+  funzioni, macro) e un Arc al padre (src/environment.rs:32-43). Ne crea
+  uno ogni chiamata di lambda, ogni let o let*, dolist, dotimes,
+  condition-case, espansione di macro e make-thread. Quasi sempre serve
+  solo la tabella delle variabili.
+- La ricerca risale la catena. A ogni livello prende un read lock e
+  calcola SipHash del nome (environment.rs:120-133). Variabili globali e
+  funzioni stanno nella radice, quindi pagano un hash per ogni livello
+  attraversato.
+- bind_lambda_args clona una String per parametro a ogni chiamata
+  (src/utils.rs:125-143), e il primo inserimento alloca la HashMap.
+- I simboli sono gia internati (Arc<String>, src/lispexp.rs:19-64), ma
+  l'ambiente perde l'identita del simbolo e confronta i nomi per
+  contenuto.
+- defun, defmacro e defvar legano nel frame corrente (eval.rs:676, 1186 e
+  1017). L'ho verificato sul main: (let ((s 41)) (defun peek () s))
+  seguito da (peek) da UndefinedFunction. In Emacs defun e defvar sono
+  sempre globali. setq di un nome non legato scrive invece nella radice.
+
+Misure sul main c08af78, mediana di 5 esecuzioni, macchina a 4 core
+scarica:
+  ciclo dotimes vuoto                      72 ns per iterazione
+  chiamata a 1 argomento                  477 ns
+  chiamata a 3 argomenti                  794 ns
+  let con 2 legami                        634 ns
+  variabile globale sotto 6 let           188 ns (116 ns oltre il ciclo)
+
+
+PROTOTIPO MISURATO
+------------------
+
+Il prototipo e in ri3-prototipo.rs, allegato. Costruisce e rilascia il frame di
+una chiamata con 3 argomenti e legge ogni parametro una volta; poi legge
+una globale (su 2000) da sotto 6 frame e una locale da sotto 5. Mediana
+di 9 campioni da 200k iterazioni, in ns:
+
+                                     chiamata 3 arg  globale p.6  locale p.5
+  A  come il main                         215-265      111-127      93-113
+  B  chiavi Arc internate, Vec, RwLock    122-150       79-99       57-64
+  C  come B, senza lock (Rc/RefCell)       63-71        15-18        6-7
+  E  id u32, Vec, senza lock               25-28         7-8         5
+  D  indirizzi lessicali (prof., ind.)     23-26          2           2
+
+A coincide con il main: 111-127 ns contro i 116 misurati nel main.
+Spiegazione dei risultati:
+  - Il guadagno grande viene dal togliere il lock: B contro C.
+  - Il secondo viene dagli id interi al posto degli Arc, che si clonano
+    con operazioni atomiche: C contro E.
+  - Gli indirizzi lessicali (D) aggiungono poco rispetto a E, ma
+    richiedono un'analisi del corpo.
+
+Stima sul main: la chiamata a 3 argomenti passerebbe da circa 794 a circa
+600 ns, e la globale sotto 6 let da 188 a circa 80 ns. Il resto del
+costo di una chiamata e valutazione degli argomenti, il Vec, la
+backtrace e il carburante (RI-5).
+
+
+PROPOSTA
+--------
+
+1. Simboli come id. Value::Symbol(SymbolId), dove SymbolId(u32) indica
+   una tabella dei nomi unica nel processo. Il simbolo e un valore
+   immediato, come Integer, e non un oggetto dell'arena: eq confronta due
+   interi. I simboli predefiniti (nil, t, quote, if, let, setq, ...)
+   ricevono all'avvio id fissi da 0 a K. Il riconoscimento delle forme
+   speciali diventa un match su costanti, e cosi RI-2 e incluso.
+   L'intern prende il lock della tabella solo nel lettore, in intern e in
+   make-symbol, mai durante la valutazione.
+
+2. Celle globali per runtime. Ogni runtime ha un Vec<Cell> indicizzato da
+   SymbolId; Cell contiene valore, funzione, macro e proprieta. E il
+   modello di Emacs (value cell, function cell, plist). Sostituisce
+   l'ambiente radice e la PropertyTable con chiavi String. Cercare una
+   globale costa un indice, senza hash.
+
+3. Frame piccoli nell'arena. Object::Frame { parent: Option<ObjectRef>,
+   slots: Vec<(SymbolId, Value)> } contiene solo variabili. La ricerca
+   scorre gli slot dall'ultimo al primo confrontando interi, poi passa al
+   padre, poi alla cella globale. let, let*, lambda, dolist, dotimes e
+   condition-case creano un frame con la capacita gia nota. Un legame
+   ripetuto nello stesso let vince l'ultimo, come oggi: (let ((a 1) (a 2))
+   a) da 2 anche sul main. dolist e dotimes aggiornano lo slot 0 sul
+   posto, senza ricerca.
+
+4. GC. Il frame traccia il padre e i valori degli slot; la Lambda traccia
+   il frame che cattura. Il ciclo frame -> chiusura -> frame, che sul main
+   tiene vivi gli ambienti (todo, area Env e chiusure), lo raccoglie il
+   tracing senza Weak. Primo passo: tutti i frame nell'arena. Uno stack di
+   frame promossi all'arena solo se una lambda li cattura e un passo
+   successivo, da fare solo se le misure lo chiedono.
+
+5. API per l'ospite (rsedit). get_variable(&str), set_variable, flag,
+   number_at_least e variable_names restano, ma con id per nome: il nome
+   si cerca nella tabella senza inserirlo, perche un nome mai internato
+   non puo essere legato. L'ospite paga un hash per chiamata, come oggi;
+   la valutazione non lo paga piu.
+
+6. Carburante come sul main: la ricerca non costa unita nuove, e i
+   legami costano quanto oggi.
+
+Indirizzi lessicali (D): rinviati a dopo RI-4. Calcolare (profondita,
+indice) alla creazione della chiusura richiede di analizzare il corpo
+dopo l'espansione delle macro, e funziona solo se i frame non crescono
+dopo la creazione (vedi d). Con E il guadagno rimasto e di pochi ns.
+
+
+DA DECIDERE
+-----------
+
+(a) Tabella dei simboli unica nel processo o per runtime? Consiglio unica
+    nel processo, come l'obarray del main: i simboli che passano fra
+    thread, negli atomi o nei risultati, non vanno tradotti. Il costo e un
+    lock, ma solo sull'intern.
+(b) Rimuovere i nomi non usati? Il main lo fa a ogni raddoppio
+    dell'obarray. Con gli id bisognerebbe sapere che nessun runtime
+    tiene l'id. Consiglio di non farlo, come Emacs senza unintern: la
+    memoria cresce con i nomi distinti. Va documentato che un intern su
+    nomi generati senza limite cresce senza limite.
+(c) make-thread. Sul main la chiusura condivide con il nuovo thread la
+    catena di Env, ed e per questo che c'e il RwLock (eval.rs:556). In
+    gc-risp il frame appartiene a un runtime. Consiglio di copiare la
+    chiusura in un runtime nuovo e di condividere solo tramite atomi,
+    come per le tabelle hash (proposta del blocco 3). Cambia la semantica:
+    un setq nel thread su una variabile catturata non si vede piu nel
+    chiamante. Il codice Lisp di rsedit non usa make-thread.
+(d) defun, defmacro e defvar dentro un corpo: globali come in Emacs, o
+    locali al frame come sul main? Consiglio globali: e la semantica che
+    il codice Emacs si aspetta, il frame contiene solo variabili, ha
+    dimensione fissa e rende possibili gli indirizzi lessicali. Prima va
+    controllato con un test che nessun file Lisp di rsedit dipenda dal
+    comportamento attuale.
+
+
+VERIFICHE
+---------
+
+- Prestazioni, sugli stessi scenari del main: chiamata a 3 argomenti,
+  let con 2 legami, globale sotto 6 let. Obiettivo: la globale sotto 6
+  let costa quanto a profondita 0, a meno di pochi ns.
+- Semantica, con i test del main:
+  - shadowing;
+  - setq sul legame piu vicino (RISP-04);
+  - setq di un nome non legato crea la globale;
+  - defvar non sovrascrive, defconst si;
+  - let* sequenziale;
+  - chiusure con stato (make-counter), ricorsione, la variabile di
+    condition-case;
+  - eq sui simboli;
+  - variable_names ordinato e senza duplicati.
+- GC: un frame catturato resta vivo finche vive la chiusura; il ciclo
+  frame-chiusura viene raccolto quando nessuno lo raggiunge.
+- Secondo le scelte: (c) un setq nel thread non si vede nel chiamante;
+  (d) un defun dentro un let si vede fuori.
+
+
+INCREMENTI
+----------
+
+1. SymbolId, tabella dei nomi, id fissi per i predefiniti, Value::Symbol.
+2. Celle globali per runtime: valore, funzione, macro, proprieta.
+3. Object::Frame con ricerca e legami; let, let*, lambda; tracing.
+4. Misure sugli scenari sopra. Indirizzi lessicali solo dopo RI-4 e (d).

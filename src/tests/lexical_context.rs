@@ -48,7 +48,7 @@ mod tests {
             "Should have found 'counter' in the parent chain"
         );
 
-        assert!(!child_env.variables.read().unwrap().contains_key("counter"));
+        assert!(!child_env.binds_variable_here("counter"));
 
         assert_eq!(root_env.get_variable("counter"), Some(LispExp::number(2.0)));
     }
@@ -86,13 +86,7 @@ mod tests {
             root_env.get_variable("shared_val"),
             Some(LispExp::number(99.0))
         );
-        assert!(
-            !child_env
-                .variables
-                .read()
-                .unwrap()
-                .contains_key("shared_val")
-        );
+        assert!(!child_env.binds_variable_here("shared_val"));
     }
 
     #[test]
@@ -149,7 +143,7 @@ mod tests {
                 }
                 let call_frame = Env::new_child(&lambda.env);
                 for (i, param_name) in lambda.params.iter().enumerate() {
-                    call_frame.set_variable(param_name.clone(), func_args[i].clone());
+                    call_frame.set_variable(param_name.to_string(), func_args[i].clone());
                 }
 
                 if lambda.body.is_empty() {
@@ -216,7 +210,7 @@ mod tests {
 
         assert_eq!(result, LispExp::number(42.0));
         assert_eq!(root.get_variable("fresh"), Some(LispExp::number(42.0)),);
-        assert!(!child.variables.read().unwrap().contains_key("fresh"));
+        assert!(!child.binds_variable_here("fresh"));
     }
 
     #[test]
@@ -262,5 +256,39 @@ mod tests {
 
         assert_eq!(result, LispExp::number(20.0));
         assert_eq!(root.get_variable("x"), Some(LispExp::number(1.0)),);
+    }
+
+    #[test]
+    fn a_scope_names_its_parent_and_a_root_has_none() {
+        let root = Env::<()>::new_root();
+        let child = Env::new_child(&root);
+        assert!(root.parent().is_none());
+        assert!(Arc::ptr_eq(child.parent().unwrap(), &root));
+    }
+
+    #[test]
+    fn a_closure_built_by_the_host_binds_all_its_kinds_of_parameter() {
+        let root = Env::<()>::new_root();
+        crate::setup_base_env(root.clone());
+        let body = vec![Parser::new("(list a b more)").next().unwrap()];
+        let lambda = crate::Lambda::new(vec!["a".into()], body, root.clone())
+            .with_optionals(vec!["b".into()])
+            .with_rest("more".into())
+            .with_doc(Arc::new("Three kinds.".into()));
+        assert_eq!(
+            lambda.doc.as_deref().map(String::as_str),
+            Some("Three kinds.")
+        );
+        let closure = LispExp::lambda(lambda);
+        let call = |args: &[LispExp<()>]| crate::call_callable(&closure, args, root.clone(), &());
+        let printed = |value: LispExp<()>| crate::lisp_display(&value);
+        assert_eq!(
+            call(&[LispExp::number(1.0)]).map(printed),
+            Ok("(1 nil nil)".to_string())
+        );
+        assert_eq!(
+            call(&[1.0, 2.0, 3.0, 4.0].map(LispExp::number)).map(printed),
+            Ok("(1 2 (3 4))".to_string())
+        );
     }
 }

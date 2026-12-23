@@ -3,9 +3,11 @@
 use super::{
     Env, EvalError, FiberState, Frame, Lambda, LispContext, LispExp, LispVec,
     VARIABLE_DOCUMENTATION, bind_lambda_args, condition_matches, data_to_form, error_data,
-    error_symbol, form_to_data, parse_lambda_params, utils::is_reserved_binding_name,
+    error_symbol, form_to_data, parse_lambda_params, push_binding, utils::is_reserved_binding_name,
 };
 use crate::base::resolve_function;
+use crate::expansions;
+use crate::lispexp::canonical;
 use std::{cell::Cell, collections::HashMap, sync::Arc};
 
 /// Default of [`LispContext::eval_stack_budget`].
@@ -329,6 +331,7 @@ fn eval_step_permitted<T: LispContext>(
         LispExp::String(_)
         | LispExp::Number(_)
         | LispExp::Atom(_)
+        | LispExp::HashTable(_)
         | LispExp::Fiber(_)
         | LispExp::Lambda(_)
         | LispExp::ThreadHandle(_) => Ok(EvalStep::Done(exp.clone())),
@@ -339,7 +342,7 @@ fn eval_step_permitted<T: LispContext>(
             if symbol.as_str() == "nil" || symbol.as_str() == "t" || symbol.starts_with(':') {
                 return Ok(EvalStep::Done(exp.clone()));
             }
-            if let Some(var) = env.get_variable(symbol) {
+            if let Some(var) = env.variable(symbol) {
                 Ok(EvalStep::Done(var))
             } else {
                 Err(EvalError::UnboundVariable(symbol.to_string()))
@@ -356,6 +359,7 @@ fn eval_step_permitted<T: LispContext>(
                 match head {
                     LispExp::Symbol(symbol) => eval_special_form_or_call_step(
                         symbol,
+                        list,
                         &list[1..],
                         env.clone(),
                         ctx,
@@ -376,9 +380,8 @@ fn eval_step_permitted<T: LispContext>(
                             evaled_args.push(eval(arg, env.clone(), ctx)?);
                         }
 
-                        let call_frame = Env::new_child(&lambda.env);
                         ctx.push_call_frame("<lambda>");
-                        bind_lambda_args(lambda, &evaled_args, &call_frame)?;
+                        let call_frame = bind_lambda_args(lambda, &evaled_args)?;
 
                         let step = eval_body_step(&lambda.body, call_frame, ctx, permitted);
                         pop_unless_failed(ctx, &step);
@@ -445,12 +448,14 @@ fn pop_unless_failed<T: LispContext>(ctx: &T, step: &Result<EvalStep<T>, EvalErr
 }
 
 fn eval_special_form_or_call_step<T: LispContext>(
-    symbol: &str,
+    head: &Arc<String>,
+    form: &Arc<LispVec<T>>,
     args: &[LispExp<T>],
     env: Arc<Env<T>>,
     ctx: &T,
     permitted: bool,
 ) -> Result<EvalStep<T>, EvalError<T>> {
+    let symbol = head.as_str();
     match symbol {
         "quote" => {
             if args.len() != 1 {
@@ -625,7 +630,7 @@ fn eval_special_form_or_call_step<T: LispContext>(
             }
             let mut is_symbol = true;
             // Borrowed from the form: assigning a bound variable allocates nothing.
-            let mut list_var_name: &str = "";
+            let mut list_var_name = None;
             let mut value = LispExp::nil();
             for arg in args {
                 if is_symbol {
@@ -633,15 +638,16 @@ fn eval_special_form_or_call_step<T: LispContext>(
                         if is_reserved_binding_name(var_name) {
                             return Err(EvalError::SetqSymbolRequired);
                         }
-                        list_var_name = var_name.as_str();
+                        list_var_name = Some(var_name);
                         is_symbol = false;
                     } else {
                         return Err(EvalError::SetqSymbolRequired);
                     }
                 } else {
                     value = eval(arg, env.clone(), ctx)?;
-                    if !env.update_variable(list_var_name, value.clone()) {
-                        env.set_root_variable(list_var_name.to_string(), value.clone());
+                    let name = list_var_name.expect("a value follows its symbol");
+                    if let Err(unbound) = env.assign(name, value.clone()) {
+                        env.bind_root_variable(name.clone(), unbound);
                     }
                     is_symbol = true;
                 }
@@ -673,7 +679,7 @@ fn eval_special_form_or_call_step<T: LispContext>(
                     env: env.clone(),
                     doc,
                 };
-                env.set_function(func_name.to_string(), LispExp::lambda(lambda));
+                env.bind_function(func_name.clone(), LispExp::lambda(lambda));
 
                 Ok(EvalStep::Done(LispExp::symbol(func_name.to_string())))
             } else {
@@ -738,20 +744,22 @@ fn eval_special_form_or_call_step<T: LispContext>(
                 return Err(EvalError::LetNoBindingsProvided);
             }
 
-            let let_env = Env::new_child(&env);
+            let mut values = Vec::new();
             if let LispExp::Form(bindings) = &args[0] {
+                values.reserve_exact(bindings.len());
                 for (i, binding) in bindings.iter().enumerate() {
                     let (name, value_form) = parse_let_binding(binding, i)?;
                     let val = match value_form {
-                        Some(value_form) => eval(&value_form, env.clone(), ctx)?,
+                        Some(value_form) => eval(value_form, env.clone(), ctx)?,
                         None => LispExp::nil(),
                     };
-                    let_env.set_variable(name, val);
+                    push_binding(&mut values, name, val);
                 }
             } else if !args[0].is_nil() {
                 return Err(EvalError::LetUnvalidBindingList);
             }
 
+            let let_env = Env::with_variables(&env, values);
             eval_body_step(&args[1..], let_env, ctx, permitted)
         }
 
@@ -765,10 +773,10 @@ fn eval_special_form_or_call_step<T: LispContext>(
                     for (i, binding) in bindings.iter().enumerate() {
                         let (name, value_form) = parse_let_binding(binding, i)?;
                         let val = match value_form {
-                            Some(value_form) => eval(&value_form, let_env.clone(), ctx)?,
+                            Some(value_form) => eval(value_form, let_env.clone(), ctx)?,
                             None => LispExp::nil(),
                         };
-                        let_env.set_variable(name, val);
+                        let_env.bind_variable(name.clone(), val);
                     }
                 } else if !args[0].is_nil() {
                     return Err(EvalError::LetUnvalidBindingList);
@@ -886,7 +894,7 @@ fn eval_special_form_or_call_step<T: LispContext>(
                 if is_reserved_binding_name(name) {
                     return Err(EvalError::DolistInvalidBinding);
                 }
-                name.to_string()
+                canonical(name.clone())
             } else {
                 return Err(EvalError::DolistInvalidBinding);
             };
@@ -908,13 +916,13 @@ fn eval_special_form_or_call_step<T: LispContext>(
             };
 
             let loop_env = Env::new_child(&env);
-            loop_env.set_variable(var_name.clone(), LispExp::nil());
+            loop_env.bind_variable(var_name.clone(), LispExp::nil());
             let body = &args[1..];
 
             for item in list_val.iter() {
                 ctx.consume_fuel(1)?;
 
-                loop_env.update_variable(&var_name, item);
+                let _ = loop_env.assign(&var_name, item);
                 for e in body {
                     eval(e, loop_env.clone(), ctx)?;
                 }
@@ -946,7 +954,7 @@ fn eval_special_form_or_call_step<T: LispContext>(
                 if is_reserved_binding_name(name) {
                     return Err(EvalError::DotimesInvalidBinding);
                 }
-                name.to_string()
+                canonical(name.clone())
             } else {
                 return Err(EvalError::DotimesInvalidBinding);
             };
@@ -962,12 +970,12 @@ fn eval_special_form_or_call_step<T: LispContext>(
             };
 
             let loop_env = Env::new_child(&env);
-            loop_env.set_variable(var_name.clone(), LispExp::number(0.0));
+            loop_env.bind_variable(var_name.clone(), LispExp::number(0.0));
             let body = &args[1..];
             let mut i = 0;
             while i < count {
                 ctx.consume_fuel(1)?;
-                loop_env.update_variable(&var_name, LispExp::number(i as f64));
+                let _ = loop_env.assign(&var_name, LispExp::number(i as f64));
                 for e in body {
                     eval(e, loop_env.clone(), ctx)?;
                 }
@@ -1183,7 +1191,7 @@ fn eval_special_form_or_call_step<T: LispContext>(
                         env: env.clone(),
                         doc,
                     };
-                    env.set_macro(macro_name.to_string(), LispExp::lambda(lambda));
+                    env.bind_macro(macro_name.clone(), LispExp::lambda(lambda));
                     Ok(EvalStep::Done(LispExp::symbol(macro_name.to_string())))
                 } else {
                     Err(EvalError::DefunNameMustBeASymbol)
@@ -1201,7 +1209,7 @@ fn eval_special_form_or_call_step<T: LispContext>(
             }
         }
 
-        _ => eval_macro_or_function_call_step(symbol, args, env, ctx, permitted),
+        _ => eval_macro_or_function_call_step(head, form, args, env, ctx, permitted),
     }
 }
 
@@ -1211,19 +1219,19 @@ fn eval_special_form_or_call_step<T: LispContext>(
 fn parse_let_binding<T: LispContext>(
     binding: &LispExp<T>,
     index: usize,
-) -> Result<(String, Option<LispExp<T>>), EvalError<T>> {
+) -> Result<(&Arc<String>, Option<&LispExp<T>>), EvalError<T>> {
     match binding {
         LispExp::Form(pair) if pair.len() == 2 => {
             if let LispExp::Symbol(name) = &pair[0] {
                 if is_reserved_binding_name(name) {
                     return Err(EvalError::LetUnvalidBindingAt(index));
                 }
-                Ok((name.to_string(), Some(pair[1].clone())))
+                Ok((name, Some(&pair[1])))
             } else {
                 Err(EvalError::LetUnvalidBindingAt(index))
             }
         }
-        LispExp::Symbol(name) if !is_reserved_binding_name(name) => Ok((name.to_string(), None)),
+        LispExp::Symbol(name) if !is_reserved_binding_name(name) => Ok((name, None)),
         _ => Err(EvalError::LetUnvalidBindingAt(index)),
     }
 }
@@ -1231,24 +1239,37 @@ fn parse_let_binding<T: LispContext>(
 /// Dispatches a call whose head is a bare symbol: if the symbol names a
 /// macro, expand it (with its arguments left unevaluated) and evaluate the
 /// expansion in the *calling* environment; otherwise fall back to a normal
-/// function call.
+/// function call. A host that caches expansions has `form` keep its own,
+/// in this thread's table of call sites.
 fn eval_macro_or_function_call_step<T: LispContext>(
-    symbol: &str,
+    symbol: &Arc<String>,
+    form: &Arc<LispVec<T>>,
     args: &[LispExp<T>],
     env: Arc<Env<T>>,
     ctx: &T,
     permitted: bool,
 ) -> Result<EvalStep<T>, EvalError<T>> {
-    if let Some(LispExp::Lambda(macro_lambda)) = env.get_macro(symbol) {
-        let expand_frame = Env::new_child(&macro_lambda.env);
+    if let Some(LispExp::Lambda(macro_lambda)) = env.macro_binding(symbol) {
+        let cache = ctx.cache_macro_expansions();
+        if cache && let Some(expansion) = expansions::get(form, &macro_lambda) {
+            return Ok(EvalStep::TailCall(expansion, env));
+        }
         let macro_args: Vec<_> = args.iter().map(form_to_data).collect();
-        bind_lambda_args(&macro_lambda, &macro_args, &expand_frame)?;
+        let expand_frame = bind_lambda_args(&macro_lambda, &macro_args)?;
 
         let mut expansion = LispExp::nil();
-        for form in &macro_lambda.body {
-            expansion = eval(form, expand_frame.clone(), ctx)?;
+        for body_form in &macro_lambda.body {
+            expansion = eval(body_form, expand_frame.clone(), ctx)?;
         }
 
+        if cache {
+            // Kept as code: evaluating a data list would convert it again,
+            // and the macro calls inside it would be new call sites each time.
+            if matches!(expansion, LispExp::Cons(_)) {
+                expansion = data_to_form(&expansion)?;
+            }
+            expansions::set(form, macro_lambda, expansion.clone());
+        }
         Ok(EvalStep::TailCall(expansion, env))
     } else {
         eval_function_call_step(symbol, args, env, ctx, permitted)
@@ -1416,7 +1437,7 @@ fn eval_backquote<T: LispContext>(
 }
 
 fn eval_function_call_step<T: LispContext>(
-    symbol: &str,
+    symbol: &Arc<String>,
     args: &[LispExp<T>],
     env: Arc<Env<T>>,
     ctx: &T,
@@ -1428,10 +1449,9 @@ fn eval_function_call_step<T: LispContext>(
     }
 
     let func = resolve_function(symbol, &env)?;
-    ctx.push_call_frame(symbol);
+    ctx.push_call_frame(symbol.as_str());
     if let LispExp::Lambda(lambda) = func {
-        let call_frame = Env::new_child(&lambda.env);
-        bind_lambda_args(&lambda, &evaled_args, &call_frame)?;
+        let call_frame = bind_lambda_args(&lambda, &evaled_args)?;
 
         let step = eval_body_step(&lambda.body, call_frame, ctx, permitted);
         pop_unless_failed(ctx, &step);

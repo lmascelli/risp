@@ -166,8 +166,8 @@ fn primitive_function_doc<T: LispContext>(
             // A macro is documented like a function; a function of the same
             // name keeps its own documentation.
             let found = env
-                .get_function(func_name)
-                .or_else(|| env.get_macro(func_name));
+                .function(func_name)
+                .or_else(|| env.macro_binding(func_name));
             if let Some(func) = found {
                 match func {
                     LispExp::Lambda(lambda) => {

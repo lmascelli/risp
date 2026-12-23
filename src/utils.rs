@@ -1,6 +1,8 @@
 //! Argument binding, syntax conversion, and condition handling helpers.
 
 use super::{Env, EvalError, Lambda, LispContext, LispExp};
+use crate::environment::Name;
+use crate::lispexp::canonical;
 use std::sync::Arc;
 
 /// Require exactly `count` arguments.
@@ -103,15 +105,15 @@ pub(super) fn data_to_form<T: LispContext>(exp: &LispExp<T>) -> Result<LispExp<T
     Ok(converted.pop().expect("conversion produces one root value"))
 }
 
-/// Bind required, optional, and rest arguments in the call frame.
+/// The call frame of `lambda` applied to `args`: a child of the closure's
+/// scope binding its required, optional, and rest parameters.
 ///
 /// Omitted optionals become `nil`; excess arguments form the rest list.
 /// Returns an arity error when the parameter list cannot accept the arguments.
 pub fn bind_lambda_args<T: LispContext>(
     lambda: &Lambda<T>,
     args: &[LispExp<T>],
-    call_frame: &Arc<Env<T>>,
-) -> Result<(), EvalError<T>> {
+) -> Result<Arc<Env<T>>, EvalError<T>> {
     let min = lambda.params.len();
     let max = min + lambda.optionals.len();
     if args.len() < min || (lambda.rest.is_none() && args.len() > max) {
@@ -121,27 +123,42 @@ pub fn bind_lambda_args<T: LispContext>(
         });
     }
 
+    let mut bindings = Vec::with_capacity(max + usize::from(lambda.rest.is_some()));
+    let mut bind = |name: &Name, value: LispExp<T>| push_binding(&mut bindings, name, value);
     let mut idx = 0;
     for name in &lambda.params {
-        call_frame.set_variable(name.clone(), args[idx].clone());
+        bind(name, args[idx].clone());
         idx += 1;
     }
     for name in &lambda.optionals {
-        let value = args.get(idx).cloned().unwrap_or_else(LispExp::nil);
-        call_frame.set_variable(name.clone(), value);
+        bind(name, args.get(idx).cloned().unwrap_or_else(LispExp::nil));
         idx += 1;
     }
     if let Some(rest_name) = &lambda.rest {
         // Missing optional arguments can advance `idx` beyond `args.len()`;
         // clamp it before slicing the rest arguments.
         let rest_start = idx.min(args.len());
-        call_frame.set_variable(
-            rest_name.clone(),
-            // Even for macros, the rest-argument container is data whose elements may be syntax.
-            LispExp::proper_list(args[rest_start..].to_vec()),
-        );
+        // Even for macros, the rest-argument container is data whose elements may be syntax.
+        bind(rest_name, LispExp::proper_list(args[rest_start..].to_vec()));
     }
-    Ok(())
+    Ok(Env::with_variables(&lambda.env, bindings))
+}
+
+/// Add a binding to a frame being built, by the interned name. A later
+/// binding of the same name replaces the earlier one, as it would in a scope.
+pub(super) fn push_binding<T: LispContext>(
+    bindings: &mut Vec<(Name, LispExp<T>)>,
+    name: &Name,
+    value: LispExp<T>,
+) {
+    let name = canonical(name.clone());
+    match bindings
+        .iter_mut()
+        .find(|(bound, _)| Arc::ptr_eq(bound, &name))
+    {
+        Some((_, slot)) => *slot = value,
+        None => bindings.push((name, value)),
+    }
 }
 
 /// Self-evaluating names cannot be used as variable bindings.
@@ -149,12 +166,15 @@ pub(super) fn is_reserved_binding_name(name: &str) -> bool {
     matches!(name, "t" | "nil") || name.starts_with(':')
 }
 
+/// Required, optional and rest parameter names, interned.
+pub(super) type LambdaParams = (Vec<Name>, Vec<Name>, Option<Name>);
+
 /// Parse required, optional, and rest parameter names, validating marker order.
 /// Accept nil as the empty list, including after macro argument conversion.
 /// Reject self-evaluating symbols, which cannot be read as lexical bindings.
 pub(super) fn parse_lambda_params<T: LispContext>(
     parameters: &LispExp<T>,
-) -> Result<(Vec<String>, Vec<String>, Option<String>), EvalError<T>> {
+) -> Result<LambdaParams, EvalError<T>> {
     let params_list: &[LispExp<T>] = match parameters {
         LispExp::Form(items) => items,
         other if other.is_nil() => &[],
@@ -194,11 +214,11 @@ pub(super) fn parse_lambda_params<T: LispContext>(
                 }
                 mode = Mode::Rest;
             }
-            other => match mode {
-                Mode::Required => required.push(other.to_string()),
-                Mode::Optional => optionals.push(other.to_string()),
+            _ => match mode {
+                Mode::Required => required.push(canonical(name.clone())),
+                Mode::Optional => optionals.push(canonical(name.clone())),
                 Mode::Rest => {
-                    rest = Some(other.to_string());
+                    rest = Some(canonical(name.clone()));
                     mode = Mode::RestDone;
                 }
                 Mode::RestDone => return Err(EvalError::DefunRestMustHaveExactlyOneParam),
@@ -294,6 +314,7 @@ pub(crate) fn is_container<T: LispContext>(value: &LispExp<T>) -> bool {
             | LispExp::Vector(_)
             | LispExp::Map(_)
             | LispExp::Atom(_)
+            | LispExp::HashTable(_)
             | LispExp::Lambda(_)
     )
 }

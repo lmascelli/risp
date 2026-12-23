@@ -125,14 +125,15 @@ fn primitive_function_arglist<T: LispContext>(
     let LispExp::Lambda(lambda) = function else {
         return Ok(nil!());
     };
-    let mut parts: Vec<LispExp<T>> = lambda.params.iter().cloned().map(LispExp::string).collect();
+    let name = |param: &Arc<String>| LispExp::string(param.to_string());
+    let mut parts: Vec<LispExp<T>> = lambda.params.iter().map(name).collect();
     if !lambda.optionals.is_empty() {
         parts.push(LispExp::string("&optional".to_string()));
-        parts.extend(lambda.optionals.iter().cloned().map(LispExp::string));
+        parts.extend(lambda.optionals.iter().map(name));
     }
     if let Some(rest) = &lambda.rest {
         parts.push(LispExp::string("&rest".to_string()));
-        parts.push(LispExp::string(rest.clone()));
+        parts.push(name(rest));
     }
     Ok(LispExp::proper_list(parts))
 }

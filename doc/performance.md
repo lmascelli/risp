@@ -119,6 +119,13 @@ bytes; fuel changes should be interpreted as accounting changes, not speedups.
   invariant is imposed on the interpreter.
 - `HashMap` uses randomized hashing; iteration order and allocation details can
   vary. Treat map timing differences cautiously and repeat comparisons.
+- Rows after the parser section depend on the heap state that section leaves:
+  it reads and releases 4,000 forms, and the fixtures built later get their
+  memory from what is left. Dropping or moving a whole section has moved list,
+  string, equality and destruction rows by up to 2.8x, in A as in B. When a
+  late row moves and an earlier section changed, rerun with the sections
+  reordered, or the operation in a separate binary, before reading it as a
+  change in that operation.
 - The concurrent row includes its release barrier, joins and thread teardown,
   but excludes spawn and fixture setup. It measures wall time, not summed CPU
   time, and is especially sensitive to scheduling and available cores.

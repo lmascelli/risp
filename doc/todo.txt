@@ -83,6 +83,8 @@ Aggiornamento: substring non costruisce piu il Vec<char>; i costi rimasti
 nei cicli del valutatore toccano API (RI-3, RI-5).
 Aggiornamento: split-string e format fatti (vedi Esito); la ricerca dei
 simboli resta legata ai campi pubblici di Env.
+Aggiornamento: ambienti per nome internato e cache delle espansioni fatti
+nella 0.2.0 (vedi Esito e RISP-34); argomenti sullo stack misurati e scartati.
 
 
 
@@ -195,6 +197,7 @@ RISP-30 [P2; RISOLTO] Definire aggiornamenti atomici degli atom
 RISP-31 [P2; PARZIALE] Tenere il rifacimento della facciata nel branch dedicato
 RISP-32 [P3; PARZIALE] Ottimizzazioni soltanto dopo misure stabili
 RISP-33 [P2; RISOLTO] Contenere la crescita dell’interner dei simboli
+RISP-34 [P2; RISOLTO] API 0.2.0: ambienti chiusi, chiusure costruite, valori non esaustivi
 
 SCHEDE DETTAGLIATE
 ==============================================================================
@@ -1916,12 +1919,56 @@ verifiche eseguite (20/12/2026, Rust 1.99.0): A/B come in
   riallocazione (vecchio 385 e 5), format 2 e nessuna (vecchio 4 e 1).
   CI in locale con esito 0: test 586 + 3 + 2, con perf-alloc 595 + 3 +
   2, fuel 16 PASS; clippy 36 e 76; rustfmt 0.
-parti rinviate: gli altri hotspot, uno per volta. Nel ciclo
-  inline, dopo setq: l'hash SipHash delle ricerche nell'ambiente fa il 17%
-  delle istruzioni, ma cambiarlo tocca i campi pubblici di Env; resta il Vec
-  degli argomenti di ogni chiamata: tenerli sullo stack allargherebbe i frame
-  del valutatore. Il match sui nomi delle forme speciali pesa meno del 2%:
-  confrontare puntatori di simboli internati non vale il cambio.
+aggiornamento (23/12/2026): serie risp-api-0.2.0 (hash da annotare dopo
+  l'applicazione), con le API che cambiano come dice RISP-34. "Scopes
+  keyed by interned names, with a filter read without a lock": i legami
+  sono indicizzati dal nome internato e confrontati per allocazione, senza
+  SipHash; fino a otto in una lista, oltre e nella radice in una tabella
+  per indirizzo; un filtro di 64 bit per spazio dei nomi, letto senza lock,
+  fa passare oltre gli scope che non legano il nome. Frame di chiamata e
+  let nascono gia pieni. "Macro expansions kept by their call sites, when
+  the host asks": LispContext::cache_macro_expansions, falso per difetto;
+  le espansioni stanno in una tabella per thread accanto alle forme, per
+  indirizzo, con un riferimento debole alla forma. Tenute dentro la forma
+  costavano 16 byte a ogni forma e vettore anche a cache spenta, e il
+  rilascio di un programma letto ci metteva un quarto di piu: scartato.
+  Scartato anche il buffer degli argomenti sullo stack (RI-5): da 1 a 3%
+  di istruzioni in meno, ma la ricorsione non in coda scendeva da 298 a
+  227 livelli (235 con inline(always)).
+verifiche eseguite (23/12/2026, Rust 1.97.0): callgrind sui cicli del banco
+  A/B, istruzioni per iterazione, main e serie: dotimes vuoto 510 e 375,
+  setq globale 3131 e 2196, chiamata con 1 argomento 4058 e 3001, con 3 7812
+  e 5533, funcall di una lambda 4907 e 3437, let con due legami 5864 e 3977,
+  variabile sotto 6 let 2342 e 597, funzione globale da 6 let 4465 e 3184,
+  (inc! g) 17935 e 16368 (2685 con la cache), cond di 4 clausole 6544 e
+  5644, concat 2268 e 2007, ciclo ricorsivo in coda 6749 e 5599. Suite del
+  repository come in doc/performance.md, quattro giri alternati A, B, senza
+  PERF_BLESS su B: cicli del valutatore B/A da 0.78 a 0.88, un passo a
+  profondita 12 costa 1.11 volte quello a profondita 0 (prima 3.20),
+  rilascio dell'AST 0.80, ricorsione non in coda da 319 a 346 livelli. Le
+  righe dopo la sezione del parser (liste, stringhe, uguaglianza,
+  distruzione) escono in B da 1.1 a 2.8 volte piu lente, ma seguono lo stato
+  dello heap che quella sezione lascia: senza la sezione del costo anche A
+  rallenta allo stesso modo (reverse 108 e 113 ns per elemento, split-string
+  16.0 e 17.0 us), senza quella del parser A e B coincidono, e in un
+  eseguibile separato con le stesse fixture equal, reverse e drop non
+  cambiano fra i commit (nota in doc/performance.md). Nessun controllo del
+  carburante fallito. Allocazioni: una chiamata di funzione utente da 5 a 4
+  e da 725 a 496 byte; nessun'altra riga cambiata. Test: cargo test 616 + 3
+  + 2; con perf-alloc 625 + 3 + 2; clippy 32 e 72, contro 35 e 75 sul main;
+  rustfmt 0. rsedit: la patch rsedit-api-0.2.0 ("Build on risp 0.2.0" e
+  "Macro calls expand once per call site", hash da annotare) compila contro
+  la serie con un [patch] fuori dal commit; cargo test --workspace 4581 +
+  168 + 6 + 2 con la cache spenta e accesa. Suite di rsedit, due giri
+  alternati main, 0.2.0, 0.2.0 con la cache: tab di progetto 0.73 (C-x b in
+  un progetto da 5.17 a 3.77 ms, project-buffers da 4.12 a 3.02), percorso
+  dei comandi 1.01, carburante identico; la cache non cambia tempi ne
+  carburante, perche la suite non ha macro nei cicli.
+parti rinviate: la fusione delle variabili thread-local del carburante e
+  di yield, non misurata; la cache delle espansioni accesa per difetto,
+  dopo l'uso negli host (RISP-34). Il match sui nomi delle forme speciali
+  pesa meno del 2%: confrontare puntatori di simboli internati non vale il
+  cambio.
 
 PROMPT BREVE
 Ottimizza un solo hotspot nelle stringhe, iniziando dalle copie di
@@ -1934,6 +1981,8 @@ Aggiornamento: substring non costruisce piu il Vec<char>; i costi rimasti
 nei cicli del valutatore toccano API (RI-3, RI-5).
 Aggiornamento: split-string e format fatti (vedi Esito); la ricerca dei
 simboli resta legata ai campi pubblici di Env.
+Aggiornamento: ambienti per nome internato e cache delle espansioni fatti
+nella 0.2.0 (vedi Esito e RISP-34); argomenti sullo stack misurati e scartati.
 
 
 RISP-33 - Contenere la crescita dell’interner dei simboli
@@ -1990,6 +2039,93 @@ PROMPT BREVE (NON PIU DA ESEGUIRE)
 Analizza obarray/intern in src/lispexp.rs: proponi interner globale con sweep
 oppure per VM, distinguendo chiavi trattenute, simboli vivi, nil/t ed eq fra
 thread. Coordina il modello col branch interfaccia; per ora niente codice.
+
+
+RISP-34 - API 0.2.0: ambienti chiusi, chiusure costruite, valori non esaustivi
+------------------------------------------------------------------------------
+Stato: RISOLTO | Priorita: P2 | Impatto: alto
+Riferimenti precedenti: RISP-32 (SipHash degli ambienti, argomenti); tabelle
+hash mutabili al posto di map-insert in un ciclo
+Dipendenze: RISP-31 (la facciata di gc-risp resta nel suo branch)
+
+Dove
+src/environment.rs: Env; src/types.rs: Lambda; src/lispexp.rs: LispExp;
+src/context.rs: LispContext; src/expansions.rs; src/hash_table.rs;
+src/base/hash_tables.rs; doc/architettura-interprete.typ: Migrazione
+
+Problema ed evidenza
+I campi pubblici di Env (variables, functions, macros, parent) fissavano la
+forma delle tabelle: indicizzarle diversamente rompeva gli host. Lambda si
+costruiva con un letterale, quindi ogni campo nuovo rompeva gli host, e i
+nomi dei parametri erano String copiate a ogni chiamata. Un match esaustivo
+su LispExp rompeva a ogni variante nuova. Le mappe sono immutabili:
+map-insert copia, e riempirne una con N chiavi costa N^2.
+
+Direzione proposta
+Una sola versione con rottura controllata, la 0.2.0, preceduta da aggiunte
+compatibili (Env::parent, Lambda::new) nello stesso ordine dei commit, con
+una sezione di migrazione nel manuale e la patch per rsedit.
+
+Criteri di completamento
+Un host compila con le sole modifiche della migrazione; la semantica dei
+legami non cambia; le tabelle hash seguono Emacs per test, ordine e maphash;
+i test mirati falliscono con le mutazioni principali.
+
+Esito
+stato: risolto
+commit applicato: serie risp-api-0.2.0 (hash da annotare dopo
+  l'applicazione): "Env::parent and Lambda::new, so hosts stop reaching
+  into fields"; "Macro expansions kept by their call sites, when the host
+  asks"; "Scopes keyed by interned names, with a filter read without a
+  lock"; "Hash tables, and LispExp closed to exhaustive matches";
+  "Version 0.2.0, with its migration notes".
+cambiamenti (23/12/2026): Env ha campi privati; restano i metodi per testo
+  (get_variable, set_variable, update_variable, set_root_variable,
+  get_function, set_function, get_macro, set_macro, *_names, proprieta) e
+  si aggiunge parent(). Lambda e #[non_exhaustive], si costruisce con
+  Lambda::new e with_optionals, with_rest, with_doc; params, optionals e
+  rest sono Arc<String> internati. LispExp e #[non_exhaustive] e ha la
+  variante HashTable. LispContext::cache_macro_expansions, falso per
+  difetto. Primitive make-hash-table (:test eq, eql o equal, eql per
+  difetto; :size accettata e ignorata), gethash, puthash, remhash,
+  clrhash, maphash, hash-table-count, hash-table-p, hash-table-test,
+  hash-table-keys e hash-table-values. Versione 0.2.0; la migrazione e
+  nel manuale, "Migrazione da 0.1 a 0.2".
+verifiche eseguite (23/12/2026, Rust 1.97.0): test nuovi: 7 in
+  env_table_tests.rs (filtro, liste e tabelle, nomi non internati, legami
+  ripetuti), 9 in macro_cache_tests.rs (una espansione per punto di
+  chiamata, ridefinizione, forme costruite, espansioni annidate, errori,
+  nessuna voce senza cache, pulizia delle forme rilasciate, una tabella per
+  thread), 13 in hash_table_tests.rs (eq, eql ed equal, chiavi lunghe,
+  sostituzione e rimozione, ordine, maphash su una copia, 50000
+  inserimenti, stampa, niente forma leggibile ne JSON, argomenti
+  sbagliati, catena di 100000 tabelle rilasciata senza ricorsione,
+  tabella che contiene se stessa), 2 in lexical_context.rs. Mutazioni
+  colte: ricerca senza ripiego sul nome internato, bind senza canonical,
+  filtro non impostato, conversione che perde il legame nuovo; cache che
+  non pulisce, che riusa l'espansione di un'altra macro, che non
+  riconosce le forme rilasciate; hash di -0 per bit, stringhe di equal
+  per identita. Due mutazioni delle tabelle hash non sono colte perche
+  cambiano solo la memoria (niente compattazione, indice non ripulito).
+  Test, clippy e misure in RISP-32; 4000 chiavi stringa, release:
+  map-insert 373 ms, puthash 2.9 ms. Il manuale compila. rsedit:
+  la patch rsedit-api-0.2.0 ("Build on risp 0.2.0" e
+  "Macro calls expand once per call site", hash da annotare) compila
+  contro la serie con un [patch] fuori dal commit; cargo test --workspace
+  4581 + 168 + 6 + 2 con la cache spenta e accesa. Suite di rsedit, due
+  giri alternati main, 0.2.0, 0.2.0 con la cache: tab di progetto 0.73
+  (C-x b in un progetto da 5.17 a 3.77 ms, project-buffers da 4.12 a
+  3.02), percorso dei comandi 1.01, carburante identico; la cache non
+  cambia tempi ne carburante, perche la suite non ha macro nei cicli.
+parti rinviate: la cache delle espansioni accesa per difetto, dopo l'uso
+  negli host; :weakness, sxhash e copy-hash-table, non richieste.
+
+PROMPT BREVE (NON PIU DA ESEGUIRE)
+Prepara la 0.2.0 di risp: Env con campi privati e parent(), Lambda
+#[non_exhaustive] con Lambda::new e nomi internati, LispExp
+#[non_exhaustive] con le tabelle hash di Emacs, cache delle espansioni
+dietro LispContext, sezione di migrazione nel manuale e patch di
+adattamento per rsedit.
 
 
 APPENDICE A - MIGRAZIONE DI TUTTI GLI ID DEL VECCHIO RAPPORTO

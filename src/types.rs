@@ -1,6 +1,9 @@
 //! Closure, continuation, and shared runtime types.
 
 use super::{Env, EvalError, LispContext, LispExp, is_container, take_container};
+use crate::environment::Values;
+use crate::hash_table::{SharedHashTable, Slot, table_contents};
+use crate::lispexp::intern;
 use std::collections::{HashMap, hash_map};
 use std::ops::Deref;
 use std::sync::{Arc, PoisonError, RwLock};
@@ -60,11 +63,10 @@ enum Cursor<T: LispContext> {
     Entries(hash_map::IntoValues<String, LispExp<T>>),
     /// A released closure: its body, then the scope it captured.
     Closure(vec::IntoIter<LispExp<T>>, Option<Arc<Env<T>>>),
+    /// A released hash table: each key, then its value.
+    Table(vec::IntoIter<Slot<T>>, Option<LispExp<T>>),
     /// A released scope: variables, functions and macros, then its parent.
-    Scope(
-        [hash_map::IntoValues<String, LispExp<T>>; 3],
-        Option<Arc<Env<T>>>,
-    ),
+    Scope([Values<T>; 3], Option<Arc<Env<T>>>),
 }
 
 /// A child handed to the drain: a value, or a scope reached from a closure
@@ -81,6 +83,7 @@ impl<T: LispContext> Cursor<T> {
             Self::Values(values) => values.len() != 0,
             Self::Entries(values) => values.len() != 0,
             Self::Closure(body, env) => body.len() != 0 || env.is_some(),
+            Self::Table(slots, value) => slots.len() != 0 || value.is_some(),
             Self::Scope(tables, parent) => {
                 tables.iter().any(|table| table.len() != 0) || parent.is_some()
             }
@@ -94,6 +97,17 @@ impl<T: LispContext> Cursor<T> {
                 Self::Pair(car, cdr) => car.take().or_else(|| cdr.take()),
                 Self::Values(values) => values.next(),
                 Self::Entries(values) => values.next(),
+                Self::Table(slots, value) => match value.take() {
+                    Some(value) => Some(value),
+                    None => match slots.next() {
+                        Some(Some((key, held))) => {
+                            *value = Some(held);
+                            Some(key)
+                        }
+                        Some(None) => continue,
+                        None => None,
+                    },
+                },
                 Self::Closure(body, env) => match body.next() {
                     Some(value) => Some(value),
                     None => return env.take().map(Owned::Scope),
@@ -112,19 +126,9 @@ impl<T: LispContext> Cursor<T> {
 }
 
 /// Move a scope's bindings and parent into a cursor, leaving it empty.
-/// Properties stay: only a root has them, and roots do not form chains.
 fn scope_parts<T: LispContext>(env: &mut Env<T>) -> Cursor<T> {
-    let table = |lock: &mut RwLock<HashMap<String, LispExp<T>>>| {
-        std::mem::take(lock.get_mut().unwrap_or_else(PoisonError::into_inner)).into_values()
-    };
-    Cursor::Scope(
-        [
-            table(&mut env.variables),
-            table(&mut env.functions),
-            table(&mut env.macros),
-        ],
-        env.parent.take(),
-    )
+    let (tables, parent) = env.take_parts();
+    Cursor::Scope(tables, parent)
 }
 
 /// The value of an atom that has no other owner, if it may own further values.
@@ -161,6 +165,9 @@ fn drain<T: LispContext>(mut current: Cursor<T>) {
                 .map(|mut owned| Cursor::Values(std::mem::take(&mut owned.0).into_iter())),
             Owned::Value(LispExp::Map(map)) => Arc::into_inner(map)
                 .map(|mut owned| Cursor::Entries(std::mem::take(&mut owned.0).into_values())),
+            Owned::Value(LispExp::HashTable(mut table)) => {
+                table_contents(&mut table).map(|slots| Cursor::Table(slots.into_iter(), None))
+            }
             Owned::Value(LispExp::Atom(mut atom)) => {
                 atom_contents(&mut atom).map(|value| Cursor::Pair(Some(value), None))
             }
@@ -224,21 +231,64 @@ impl<T: LispContext> Drop for LispMap<T> {
 }
 
 /// A lexical closure with required, optional, and rest parameters.
+///
+/// Parameter names are interned symbol names. Outside this crate a closure
+/// is built with [`Lambda::new`] and the `with_` methods, which intern them.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Lambda<T: LispContext> {
     /// Required parameter names, in argument order.
-    pub params: Vec<String>,
+    pub params: Vec<Arc<String>>,
     /// Optional parameter names; omitted arguments bind to nil.
-    pub optionals: Vec<String>,
+    pub optionals: Vec<Arc<String>>,
     /// Parameter collecting arguments beyond the required and optional ones.
     /// Without it, extra arguments cause an arity error.
-    pub rest: Option<String>,
+    pub rest: Option<Arc<String>>,
     /// Body expressions, evaluated in order.
     pub body: Vec<LispExp<T>>,
     /// Captured lexical environment used as the parent of each call scope.
     pub env: Arc<Env<T>>,
     /// Optional Lisp docstring.
     pub doc: Option<Arc<String>>,
+}
+
+impl<T: LispContext> Lambda<T> {
+    /// A closure over `env` with required `params`, running `body`.
+    ///
+    /// It has no optional or rest parameters and no docstring; the `with_`
+    /// methods add them. Hosts build closures here rather than with a struct
+    /// literal, which stops compiling when a field is added or changes type.
+    pub fn new(params: Vec<String>, body: Vec<LispExp<T>>, env: Arc<Env<T>>) -> Self {
+        Self {
+            params: params.into_iter().map(intern).collect(),
+            optionals: Vec::new(),
+            rest: None,
+            body,
+            env,
+            doc: None,
+        }
+    }
+
+    /// The same closure with these optional parameters.
+    #[must_use]
+    pub fn with_optionals(mut self, optionals: Vec<String>) -> Self {
+        self.optionals = optionals.into_iter().map(intern).collect();
+        self
+    }
+
+    /// The same closure with a rest parameter collecting extra arguments.
+    #[must_use]
+    pub fn with_rest(mut self, rest: String) -> Self {
+        self.rest = Some(intern(rest));
+        self
+    }
+
+    /// The same closure with a docstring.
+    #[must_use]
+    pub fn with_doc(mut self, doc: Arc<String>) -> Self {
+        self.doc = Some(doc);
+        self
+    }
 }
 
 /// A mutable Lisp value shared through a read/write lock. Equality uses allocation identity.
@@ -263,6 +313,16 @@ impl<T: LispContext> Drop for Env<T> {
         let parts = scope_parts(self);
         if parts.has_remaining() {
             drain(parts);
+        }
+    }
+}
+
+/// The last owner of a table releases its keys and values through the
+/// iterative drain, as an atom does.
+impl<T: LispContext> Drop for SharedHashTable<T> {
+    fn drop(&mut self) {
+        if let Some(slots) = table_contents(self) {
+            drain(Cursor::Table(slots.into_iter(), None));
         }
     }
 }

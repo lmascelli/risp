@@ -15,6 +15,20 @@ pub trait LispContext: Clone + PartialEq + std::fmt::Debug + Send + Sync + 'stat
         Ok(())
     }
 
+    /// Whether a macro call may reuse the expansion it made before.
+    ///
+    /// When true, each call site expands once and then evaluates the same
+    /// expansion, until its name is bound to a different macro. Its side
+    /// effects therefore happen once, and an expansion that depends on
+    /// global state is not redone when that state changes. A form built at
+    /// run time, as `eval` of a list does, is a new call site. Each thread
+    /// keeps its own expansions, so a call site that two threads evaluate
+    /// expands once in each. The default, false, expands at every
+    /// evaluation and costs nothing.
+    fn cache_macro_expansions(&self) -> bool {
+        false
+    }
+
     /// Receive a diagnostic message from the interpreter. The default discards it.
     fn log_diagnostic(&self, _msg: &str) {}
 

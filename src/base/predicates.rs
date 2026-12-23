@@ -20,6 +20,7 @@ pub(super) fn is_eq<T: LispContext>(a: &LispExp<T>, b: &LispExp<T>) -> bool {
         (LispExp::String(a), LispExp::String(b)) => Arc::ptr_eq(a, b),
         (LispExp::Lambda(a), LispExp::Lambda(b)) => Arc::ptr_eq(a, b),
         (LispExp::Atom(a), LispExp::Atom(b)) => Arc::ptr_eq(&a.0, &b.0),
+        (LispExp::HashTable(a), LispExp::HashTable(b)) => Arc::ptr_eq(&a.0, &b.0),
         (LispExp::Fiber(a), LispExp::Fiber(b)) => Arc::ptr_eq(&a.0, &b.0),
         (LispExp::ThreadHandle(a), LispExp::ThreadHandle(b)) => Arc::ptr_eq(&a.0, &b.0),
         (LispExp::Primitive { pointer: a, .. }, LispExp::Primitive { pointer: b, .. }) => {

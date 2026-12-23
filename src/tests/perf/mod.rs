@@ -107,9 +107,7 @@ mod suite {
     impl Drop for Bench {
         fn drop(&mut self) {
             // Named closures capture this root. Break fixture-owned cycles.
-            self.env.variables.write().unwrap().clear();
-            self.env.functions.write().unwrap().clear();
-            self.env.macros.write().unwrap().clear();
+            self.env.clear_bindings();
         }
     }
 

@@ -42,7 +42,9 @@ mod context;
 mod environment;
 mod error;
 mod eval;
+mod expansions;
 mod fuel;
+mod hash_table;
 mod json;
 mod lispexp;
 mod parser;
@@ -57,6 +59,7 @@ pub use error::EvalError;
 pub use eval::{eval, resume_frames};
 pub use fuel::measure;
 pub use fuel::{DEFAULT_FUEL, FuelMeter, FuelScope, set_remaining};
+use hash_table::SharedHashTable;
 pub use json::{JsonError, parse_json, write_json};
 pub use lispexp::LispExp;
 pub use parser::{Parser, ParserError, form_to_data};
@@ -68,7 +71,7 @@ use types::{
 pub use types::{FiberStatus, Frame, Lambda, LispNative, LispPrimitive};
 use utils::{
     bind_lambda_args, condition_matches, data_to_form, error_data, error_symbol, is_container,
-    parse_lambda_params, take_container,
+    parse_lambda_params, push_binding, take_container,
 };
 pub use utils::{exact_arity, some_arguments};
 

@@ -17,7 +17,7 @@ macro_rules! nil {
         LispExp::nil()
     };
 }
-use crate::{LispPrimitive, SharedAtom};
+use crate::{LispPrimitive, SharedAtom, SharedHashTable};
 
 // Generate function items because primitives are registered as bare function pointers.
 
@@ -307,8 +307,7 @@ pub fn call_callable<T: LispContext>(
 ) -> Result<LispExp<T>, EvalError<T>> {
     match func {
         LispExp::Lambda(lambda) => {
-            let call_frame = Env::new_child(&lambda.env);
-            bind_lambda_args(lambda, call_args, &call_frame)?;
+            let call_frame = bind_lambda_args(lambda, call_args)?;
             if lambda.body.is_empty() {
                 return Ok(LispExp::nil());
             }
@@ -339,11 +338,11 @@ pub fn call_callable<T: LispContext>(
 /// Returns the first non-symbol binding. A missing link reports its own name;
 /// a cycle reports [`EvalError::UncorrectFunctionDefinition`].
 pub(crate) fn resolve_function<T: LispContext>(
-    name: &str,
+    name: &Arc<String>,
     env: &Env<T>,
 ) -> Result<LispExp<T>, EvalError<T>> {
     let mut target = env
-        .get_function(name)
+        .function(name)
         .ok_or_else(|| EvalError::UndefinedFunction(name.to_string()))?;
 
     let mut visited = HashSet::new();
@@ -354,7 +353,7 @@ pub(crate) fn resolve_function<T: LispContext>(
         }
 
         target = env
-            .get_function(alias)
+            .function(alias)
             .ok_or_else(|| EvalError::UndefinedFunction(alias.to_string()))?;
     }
 
@@ -444,6 +443,7 @@ mod collections;
 mod comparisons;
 mod fibers;
 mod functions;
+mod hash_tables;
 mod inspect;
 mod json;
 mod lists;
@@ -477,6 +477,7 @@ pub fn setup_base_env<T: LispContext>(env: Arc<Env<T>>) {
     comparisons::install(&into);
     fibers::install(&into);
     functions::install(&into);
+    hash_tables::install(&into);
     inspect::install(&into);
     json::install(&into);
     lists::install(&into);

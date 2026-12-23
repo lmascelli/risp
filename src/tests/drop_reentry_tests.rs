@@ -57,7 +57,7 @@ fn replacing_variable_releases_lock_before_drop() {
         let Some(env) = weak.upgrade() else {
             return false;
         };
-        let unlocked = env.variables.try_read().is_ok();
+        let unlocked = env.is_unlocked();
         unlocked && env.get_variable("watched") == Some(LispExp::number(42.0))
     });
 
@@ -75,7 +75,7 @@ fn replacing_function_releases_lock_before_drop() {
         let Some(env) = weak.upgrade() else {
             return false;
         };
-        let unlocked = env.functions.try_read().is_ok();
+        let unlocked = env.is_unlocked();
         unlocked && env.get_function("watched") == Some(LispExp::number(42.0))
     });
 
@@ -93,7 +93,7 @@ fn replacing_macro_releases_lock_before_drop() {
         let Some(env) = weak.upgrade() else {
             return false;
         };
-        let unlocked = env.macros.try_read().is_ok();
+        let unlocked = env.is_unlocked();
         unlocked && env.get_macro("watched") == Some(LispExp::number(42.0))
     });
 
@@ -114,7 +114,7 @@ fn updating_parent_releases_all_variable_locks_before_drop() {
         let (Some(root), Some(child)) = (weak_root.upgrade(), weak_child.upgrade()) else {
             return false;
         };
-        let unlocked = root.variables.try_read().is_ok() && child.variables.try_read().is_ok();
+        let unlocked = root.is_unlocked() && child.is_unlocked();
         unlocked && child.get_variable("watched") == Some(LispExp::number(42.0))
     });
 
@@ -123,7 +123,7 @@ fn updating_parent_releases_all_variable_locks_before_drop() {
 
     assert!(observed.load(Ordering::SeqCst));
     assert_eq!(root.get_variable("watched"), Some(LispExp::number(42.0)));
-    assert!(!child.variables.read().unwrap().contains_key("watched"));
+    assert!(!child.binds_variable_here("watched"));
 }
 
 #[test]
@@ -137,7 +137,7 @@ fn failed_update_drops_argument_without_holding_variable_locks() {
         let (Some(root), Some(child)) = (weak_root.upgrade(), weak_child.upgrade()) else {
             return false;
         };
-        let unlocked = root.variables.try_read().is_ok() && child.variables.try_read().is_ok();
+        let unlocked = root.is_unlocked() && child.is_unlocked();
         unlocked && child.get_variable("missing").is_none()
     });
 
@@ -155,7 +155,7 @@ fn replacing_property_releases_root_lock_before_drop() {
         let Some(root) = weak.upgrade() else {
             return false;
         };
-        let unlocked = root.properties.as_ref().unwrap().try_read().is_ok();
+        let unlocked = root.is_unlocked();
         unlocked && root.get_property("subject", "watched") == Some(LispExp::number(42.0))
     });
 

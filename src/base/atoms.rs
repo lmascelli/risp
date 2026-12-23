@@ -5,9 +5,9 @@ const MAKE_ATOM_DOC: &str = "(make-atom VALUE): Return a new atom holding VALUE 
                  that several threads may read and write safely.\n\n\
                  Read it with `deref' and replace what is in it with `reset'; to change it \
                  from what it holds, as a counter does, use `swap' or `compare-and-set', since \
-                 another thread may write between a `deref' and a `reset'. This is the only \
-                 mutable thing that crosses a thread boundary; everything else a thread touches \
-                 is its own.\n\n\
+                 another thread may write between a `deref' and a `reset'. Atoms and hash tables \
+                 are the only mutable things that cross a thread boundary; everything else a \
+                 thread touches is its own.\n\n\
                  Example:\n\
                  (setq counter (make-atom 0))\n\
                  (reset counter 1)\n\

@@ -2,10 +2,11 @@
 
 use super::{
     ConsCell, ConsIter, Env, EvalError, FiberState, Lambda, LispContext, LispMap, LispNative,
-    LispPrimitive, LispVec, SharedAtom, SharedFiber, SharedThreadHandle,
+    LispPrimitive, LispVec, SharedAtom, SharedFiber, SharedHashTable, SharedThreadHandle,
 };
 use std::{
     borrow::Cow,
+    cell::RefCell,
     collections::HashMap,
     sync::{Arc, OnceLock, RwLock},
 };
@@ -63,6 +64,67 @@ pub fn intern(name: String) -> Arc<String> {
         .clone()
 }
 
+/// The interned allocation for `name`, without interning it.
+///
+/// `None` means no value uses the name, so nothing can be bound to it.
+pub(crate) fn find_interned(name: &str) -> Option<Arc<String>> {
+    obarray()
+        .read()
+        .expect("Failed to acquire read lock on the obarray")
+        .names
+        .get(name)
+        .cloned()
+}
+
+/// Slots of the per-thread record of names known to be interned.
+const CHECKED_SLOTS: usize = 256;
+
+thread_local! {
+    /// Names this thread found interned, one per slot, chosen by address.
+    /// Holding a name keeps it in the obarray, so a slot can never match a
+    /// later allocation at a freed name's address.
+    static CHECKED: RefCell<[Option<Arc<String>>; CHECKED_SLOTS]> =
+        const { RefCell::new([const { None }; CHECKED_SLOTS]) };
+}
+
+/// Whether `name` is the obarray's own allocation for its text.
+///
+/// A symbol built with `LispExp::Symbol(Arc::new(..))` has the right text in
+/// another allocation. Bindings are keyed by the interned allocation, so such
+/// a name has to be exchanged for it. A name checked before on this thread
+/// costs one comparison; only a new one reads the obarray.
+pub(crate) fn is_interned(name: &Arc<String>) -> bool {
+    let slot = (u64::try_from(Arc::as_ptr(name).addr())
+        .unwrap_or_default()
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        >> 56) as usize;
+    let seen = CHECKED
+        .try_with(|checked| {
+            checked.borrow()[slot]
+                .as_ref()
+                .is_some_and(|held| Arc::ptr_eq(held, name))
+        })
+        .unwrap_or(false);
+    if seen {
+        return true;
+    }
+    let interned = find_interned(name).is_some_and(|found| Arc::ptr_eq(&found, name));
+    if interned {
+        // A thread being torn down has no record left; it only reads again.
+        let _ = CHECKED.try_with(|checked| checked.borrow_mut()[slot] = Some(name.clone()));
+    }
+    interned
+}
+
+/// `name` itself if it is interned, otherwise the interned name with its text.
+pub(crate) fn canonical(name: Arc<String>) -> Arc<String> {
+    if is_interned(&name) {
+        name
+    } else {
+        intern(Arc::unwrap_or_clone(name))
+    }
+}
+
 /// Number of names in the table, for tests of its growth.
 #[cfg(test)]
 pub(crate) fn interned_count() -> usize {
@@ -89,7 +151,11 @@ fn t_name() -> &'static Arc<String> {
 /// Use data cons lists for runtime values and forms for executable syntax.
 /// [`PartialEq`] compares lists structurally and closures by identity; Lisp
 /// `eq` has separate semantics. [`std::fmt::Debug`] uses Lisp notation.
+///
+/// New kinds of value can be added without a major version: a `match` on
+/// it outside this crate needs a `_` arm.
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum LispExp<T: LispContext> {
     /// Vector-backed syntax used for evaluation. Use [`Self::proper_list`]
     /// for data returned to Lisp; an empty form is also treated as nil.
@@ -125,6 +191,8 @@ pub enum LispExp<T: LispContext> {
     },
     /// A shared mutable value.
     Atom(SharedAtom<T>),
+    /// A mutable hash table, shared like an atom.
+    HashTable(SharedHashTable<T>),
     /// A cooperative suspended computation.
     Fiber(SharedFiber<T>),
     ThreadHandle(SharedThreadHandle<T>),
@@ -211,6 +279,12 @@ impl<T: LispContext> LispExp<T> {
                 }
 
                 (Atom(a), Atom(b)) => {
+                    if a != b {
+                        return Ok(false);
+                    }
+                }
+
+                (HashTable(a), HashTable(b)) => {
                     if a != b {
                         return Ok(false);
                     }
@@ -391,6 +465,9 @@ impl<T: LispContext> std::fmt::Debug for LispExp<T> {
 
                     // Atoms may contain themselves or be locked by the caller.
                     LispExp::Atom(_) => f.write_str("#<atom>")?,
+
+                    // A table may hold itself, or be locked by the caller.
+                    LispExp::HashTable(_) => f.write_str("#<hash-table>")?,
 
                     LispExp::Fiber(fiber) => match fiber.0.try_read() {
                         Ok(state) if state.status == crate::FiberStatus::Done => {

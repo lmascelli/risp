@@ -97,7 +97,7 @@ mod tests {
             lambda.env.get_variable("x"),
             Some(LispExp::proper_list(vec![LispExp::number(1.0)]))
         );
-        assert!(lambda.env.parent.is_some());
+        assert!(lambda.env.parent().is_some());
     }
 
     #[test]

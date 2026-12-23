@@ -320,6 +320,7 @@ racchiudono codice che, eseguito, avrà bisogno dell'host.
 
 #estratto("lispexp.rs")[
 ```rust
+#[non_exhaustive]
 pub enum LispExp<T: LispContext> {
     Form(Arc<Vec<LispExp<T>>>),          // sintassi: ciò che produce il lettore
     Cons(Arc<ConsCell<T>>),              // dati: una cella di lista
@@ -331,10 +332,14 @@ pub enum LispExp<T: LispContext> {
     Lambda(Arc<Lambda<T>>),
     Primitive { pointer: LispPrimitive<T>, doc: Arc<Cow<'static, str>> },
     Atom(SharedAtom<T>),                 // Arc<RwLock<LispExp<T>>>
+    HashTable(SharedHashTable<T>),       // Arc<RwLock<HashTable<T>>>
     Fiber(SharedFiber<T>),               // Arc<RwLock<FiberState<T>>>
 }
 ```
 ]
+
+L'enumerazione è `#[non_exhaustive]`: una variante nuova non rompe gli ospiti,
+che in un `match` su `LispExp` devono avere un ramo `_`.
 
 #ref-table(
   columns: (auto, auto, 1fr),
@@ -348,7 +353,8 @@ pub enum LispExp<T: LispContext> {
   [`String`], [`Arc<String>`], [Immutabile; clonarla costa un incremento del contatore.],
   [`Lambda`], [`Arc<Lambda>`], [Una chiusura: parametri, corpo e ambiente catturato. Sono `Lambda` anche le funzioni di `defun` e le macro.],
   [`Primitive`], [puntatore a `fn` + doc], [Una funzione scritta in Rust.],
-  [`Atom`], [`SharedAtom`], [L'unico contenitore mutabile; attraversa i thread.],
+  [`Atom`], [`SharedAtom`], [Un contenitore mutabile di un valore; attraversa i thread.],
+  [`HashTable`], [`SharedHashTable`], [Una tabella hash mutabile, di `make-hash-table`: `puthash` la modifica sul posto, senza copiarla come fa `map-insert` con una mappa. Confronta le chiavi con `eq`, `eql` o `equal`; l'hash di `equal` legge al più 32 nodi e 64 byte per stringa, così una chiave lunga o ciclica costa quanto una corta. Le voci restano nell'ordine del primo inserimento; `maphash` percorre quelle presenti quando comincia. Attraversa i thread come un atomo.],
   [`Fiber`], [`SharedFiber`], [Un programma sospendibile (@fiber).],
 )
 
@@ -441,7 +447,7 @@ pub fn is_truthy(&self) -> bool { !self.is_nil() }
 #emph[keyword]) valgono sé stessi, come `nil` e `t`, senza bisogno di essere
 legati: il valutatore li riconosce prima di cercare la variabile (@smistamento).
 
-== L'obarray
+== L'obarray <obarray>
 
 L'obarray è la tabella dei nomi dei simboli: `intern(nome)` restituisce
 l'#emph[unico] `Arc<String>` per quel nome, così due simboli vivi con lo stesso
@@ -1097,11 +1103,16 @@ vuol dire cercare `f` in un ambiente.
 #estratto("environment.rs")[
 ```rust
 pub struct Env<T: LispContext> {
-    pub variables:  RwLock<HashMap<String, LispExp<T>>>,
-    pub functions:  RwLock<HashMap<String, LispExp<T>>>,
-    pub macros:     RwLock<HashMap<String, LispExp<T>>>,
-    pub properties: Option<Box<PropertyTable<T>>>,  // solo nella radice
-    pub parent:     Option<Arc<Env<T>>>,
+    variables:  Table<T>,
+    functions:  Table<T>,
+    macros:     Table<T>,
+    properties: Option<Box<PropertyTable<T>>>,  // solo nella radice
+    parent:     Option<Arc<Env<T>>>,
+}
+
+struct Table<T: LispContext> {
+    filter:  AtomicU64,                // un bit per ogni nome legato qui
+    entries: RwLock<Entries<T>>,       // lista fino a 8 legami, poi tabella hash
 }
 ```
 ]
@@ -1113,14 +1124,22 @@ legami interferiscano. `(setq sq 5)` e `(defun sq () 6)` convivono: `sq` vale
 vedono. Ogni tabella ha il proprio `RwLock`, così due thread possono leggere lo
 stesso ambiente insieme e una scrittura blocca una sola tabella.
 
+I campi sono privati: un ospite usa i metodi, e `parent()` per risalire la
+catena. Le chiavi sono i nomi #emph[internati] dei simboli (@obarray),
+confrontati per allocazione e non per testo: nessun hash di stringa, nessuna
+copia del nome. Un anello con pochi legami, come quasi ogni chiamata e ogni
+`let`, li tiene in una lista; oltre otto, e sempre nella radice, la lista
+diventa una tabella hash indicizzata dall'indirizzo del nome.
+
 Gli ambienti formano una catena verso la radice. Ci sono due costruttori:
 
 - `Env::new_root()` crea la radice, l'unico ambiente con la tabella delle
   proprietà; la crea `bootstrap_vm`, una volta per interprete;
 - `Env::new_child(&genitore)` crea un anello vuoto, senza tabella delle
-  proprietà. Viene chiamato a ogni chiamata di funzione, a ogni `let` e `let*`,
-  in ogni `dolist` e `dotimes`, nel gestore di `condition-case`, in una fiber e
-  in uno `spawn`: per questo è tenuto il più leggero possibile.
+  proprietà. Viene chiamato a ogni `let*`, in ogni `dolist` e `dotimes`, nel
+  gestore di `condition-case`, in una fiber e in uno `spawn`. Una chiamata di
+  funzione e un `let` costruiscono invece l'anello già pieno, con la lista dei
+  legami e il filtro calcolati prima, senza prendere alcun lock.
 
 #canvas(height: 5.6cm)[
   #node(3.0cm, 0.6cm, 5.6cm, 1.15cm, [*radice* (`bootstrap_vm`)\ primitive, `defun` e `defvar` globali,\ tabella delle proprietà], fill: paper)
@@ -1141,16 +1160,27 @@ Le tre ricerche sono la stessa funzione, parametrizzata sullo spazio dei nomi:
 
 #estratto("environment.rs")[
 ```rust
-fn lookup(&self, namespace: Namespace, name: &str) -> Option<LispExp<T>> {
+fn find(&self, namespace: Namespace, name: &Name) -> Option<LispExp<T>> {
+    let bit = filter_bit(name);
     let mut env = self;
     loop {
-        let found = env.table(namespace).read().unwrap().get(name).cloned();
-        if found.is_some() { return found; }       // il lock è già rilasciato qui
+        // Un bit spento: il nome non è mai stato legato qui, nessun lock.
+        if let Some(found) = env.table(namespace).get(name, bit) {
+            return Some(found);                    // il lock è già rilasciato qui
+        }
         env = env.parent.as_deref()?;              // radice superata: None
     }
 }
 ```
 ]
+
+Il filtro è una parola di 64 bit per tabella, letta senza lock: ogni nome
+legato accende un bit, scelto dall'indirizzo del nome. Una ricerca che trova
+il proprio bit spento passa all'anello successivo con una sola lettura; solo
+un bit acceso porta a prendere il lock e a scorrere la lista. I bit si
+accendono sotto il lock di scrittura e non si spengono mai, quindi chi vede il
+bit acceso vede anche il legame una volta preso il lock di lettura. La radice
+ha di solito tutti i bit accesi, e la sua tabella hash risponde con un accesso.
 
 Il ciclo è iterativo e prende #emph[un lock alla volta]: il lock di lettura di
 un anello viene rilasciato, alla fine dell'istruzione, prima che si passi al
@@ -1159,6 +1189,16 @@ acquisizione che il resto dell'editor non rispetta, e un thread che scrive in un
 anello esterno potrebbe bloccarsi contro uno che legge da un anello interno.
 Il valore trovato è clonato, cioè restituito come un nuovo `Arc` sullo stesso
 dato: chi lo riceve non tiene nulla dell'ambiente.
+
+Un simbolo costruito da un ospite con `LispExp::Symbol(Arc::new(..))` ha il
+testo giusto in un'allocazione che non è quella internata. Le chiavi sono
+tutte internate, quindi un legame trovato prova che il nome lo è; solo dopo una
+ricerca fallita si controlla il nome, e se non è internato si ripete la ricerca
+con quello internato. Il controllo costa un confronto per i nomi che il thread
+ha già visto, perché ne tiene 256 in una tabella locale; un legame nuovo
+scambia allo stesso modo un nome non internato con quello internato. I metodi
+che ricevono il nome come testo, come `get_variable(&str)`, cercano il nome
+internato senza aggiungerlo: un nome che nessuno ha internato non è legato.
 
 == La scrittura
 
@@ -1791,7 +1831,16 @@ Una macro è una funzione che riceve codice e restituisce codice. Il percorso di
   `data_to_form` in una `Form` e la restituisce di nuovo come `TailCall`.
 + Il giro dopo valuta `(if t (progn 1 2))` come qualunque altra forma: vale `2`.
 
-L'espansione avviene a ogni valutazione: non c'è una cache. Poiché è una
+Per difetto l'espansione avviene a ogni valutazione. Un ospite il cui
+`cache_macro_expansions` risponde `true` fa invece conservare a ogni punto di
+chiamata la sua espansione, già convertita in forma, con la macro che l'ha
+prodotta: la riusa finché il nome è legato a quella stessa macro, confrontata
+per allocazione. Le espansioni stanno accanto alle forme, in una tabella per
+thread indicizzata per indirizzo della forma (`expansions.rs`). Ogni voce
+tiene un riferimento debole alla forma, così l'indirizzo non passa a un'altra
+forma finché la voce esiste; le voci delle forme rilasciate escono quando la
+tabella raddoppia. Le forme non crescono, e un ospite che non usa la cache non
+paga nulla. Poiché l'espansione è una
 chiamata in coda, eredita il permesso di sospendersi della posizione in cui
 compare la chiamata alla macro. Non esiste `gensym`: una macro che introduce
 variabili temporanee usa nomi che il codice dell'utente non userà
@@ -2581,6 +2630,7 @@ d'ordine.
 ```rust
 pub trait LispContext: Clone + PartialEq + Debug + Send + Sync + 'static {
     fn consume_fuel(&self, amount: u32) -> Result<(), EvalError<Self>> { Ok(()) }
+    fn cache_macro_expansions(&self) -> bool { false }
     fn log_diagnostic(&self, msg: &str) {}
     fn with_unwind<R>(&self, cleanup: impl FnOnce() -> R) -> R { cleanup() }
     fn begin_thread_evaluation(&self) {}
@@ -2606,6 +2656,7 @@ esistono proprio per `spawn`.
   columns: (4.9cm, 1fr, 1fr),
   header: ([Metodo], [Quando lo chiama l'interprete], [Che cosa fa l'editor]),
   [`consume_fuel(n)`], [a ogni passo (`n = 1`) e dalle primitive che scorrono liste], [scala il `FuelMeter` del compartimento `Runtime`; `OutOfFuel` se non basta],
+  [`cache_macro_expansions`], [a ogni chiamata di macro (@chiamate)], [risponde `true`: ogni punto di chiamata espande una volta],
   [`log_diagnostic`], [errori nei thread di `spawn`, pulizie fallite, avvisi delle primitive], [scrive nel registro dell'editor (e nel file, se è attivo)],
   [`with_unwind(pulizie)`], [attorno alle pulizie di `unwind-protect`, se ce ne sono], [`FuelMeter::with_unwind(100 000, pulizie)`],
   [`eval_stack_budget`], [al passo più esterno di ogni thread; `spawn` dà al thread nuovo uno stack di budget + 2 MiB], [il valore predefinito],
@@ -2666,9 +2717,52 @@ verifica.
   [documentazione], [`BASE_FUNCTION_INDEX`, il testo del manuale delle primitive di base (`man/risp-base-index.txt`), che l'host può copiare nella propria documentazione],
 )
 
-Il resto, compresi `ConsCell`, `SharedAtom`, `SharedFiber` e le funzioni di
-`utils.rs` come `data_to_form`, resta interno al crate. Chi incorpora Risp
-dipende da questo crate; l'editor rsedit è uno di questi host.
+Il resto, compresi `ConsCell`, `SharedAtom`, `SharedHashTable`, `SharedFiber`
+e le funzioni di `utils.rs` come `data_to_form`, resta interno al crate. Chi
+incorpora Risp dipende da questo crate; l'editor rsedit è uno di questi host.
+
+== Migrazione da 0.1 a 0.2 <migrazione>
+
+La 0.2.0 cambia la superficie pubblica in quattro punti; il resto resta
+compatibile e il comportamento dei programmi Lisp non cambia.
+
+#ref-table(
+  columns: (4.2cm, 1fr, 4.2cm),
+  header: ([0.1], [0.2], [Perché]),
+  [I campi `variables`, `functions`, `macros` e `parent` di `Env`], [Campi privati. `env.parent()` dà `Option<&Arc<Env>>`; per i legami restano `get_variable`, `set_variable`, `update_variable`, `set_root_variable`, `get_function`, `set_function`, `get_macro`, `set_macro`, gli elenchi `*_names` e le proprietà.], [Le tabelle sono indicizzate dal nome internato, con un filtro (@ambienti): la loro forma non è più un contratto.],
+  [`Lambda { params, optionals, rest, body, env, doc }` scritta come letterale], [`Lambda::new(params, body, env)`, con `with_optionals`, `with_rest` e `with_doc` per il resto; la struttura è `#[non_exhaustive]`. I campi restano leggibili.], [Un campo nuovo non rompe più gli host.],
+  [`params` e `optionals` di tipo `Vec<String>`, `rest` di tipo `Option<String>`], [`Vec<Arc<String>>` e `Option<Arc<String>>`, nomi internati: `param.as_str()`, o `param.to_string()` dove serve una `String`. `Lambda::new` e i `with_` prendono ancora `String` e internano loro.], [Una chiamata non copia più i nomi dei parametri.],
+  [Un `match` esaustivo su `LispExp`], [Serve un ramo `_`: l'enumerazione è `#[non_exhaustive]` e ha la variante `HashTable`.], [Una variante nuova non rompe più gli host.],
+)
+
+Due aggiunte non chiedono modifiche. `LispContext::cache_macro_expansions`,
+falso per difetto, fa espandere ogni punto di chiamata una volta: un host la
+accende quando le sue macro dipendono solo dai loro argomenti, perché il
+contratto scritto sul metodo dice che gli effetti di un'espansione avvengono
+una volta e che un'espansione che legge stato globale non viene rifatta quando
+quello cambia. Le tabelle hash di Emacs (`make-hash-table`, `gethash`,
+`puthash`, `remhash`, `clrhash`, `maphash` e le altre) prendono il posto delle
+mappe dove una tabella cresce un elemento alla volta.
+
+```rust
+// 0.1
+let closure = Lambda {
+    params: vec!["ok".to_string()], optionals: Vec::new(), rest: None,
+    body, env: env.clone(), doc: None,
+};
+let mut root = env.clone();
+while let Some(parent) = root.parent.clone() { root = parent; }
+
+// 0.2
+let closure = Lambda::new(vec!["ok".to_string()], body, env.clone());
+let mut root = env.clone();
+while let Some(parent) = root.parent().cloned() { root = parent; }
+```
+
+La patch che porta rsedit alla 0.2.0 tocca sette punti: uno `parent()`, sei
+chiusure costruite con `Lambda::new` e la conversione dei nomi dei parametri in
+`describe-function`. Dopo che la 0.2.0 è sul main di risp, `cargo update -p
+risp` sposta il `Cargo.lock` dell'host sul commit nuovo.
 
 // ===========================================================================
 = Le primitive di base <primitive-base>
@@ -2826,7 +2920,7 @@ codice da Emacs deve conoscerle.
   [`(sort seq pred)`], [Conserva la sequenza originale.], [La forma tradizionale a due argomenti può modificare la sequenza.],
   [`add-to-list`], [Accetta più elementi, nessun `APPEND`; aggiorna il legame visibile più vicino, anche lessicale, e vuole una variabile che contenga già una lista.], [Un elemento, poi `APPEND` e `COMPARE-FN`; aggiorna il valore globale del simbolo.],
   [Espressioni regolari], [Sintassi del crate `regex` di Rust (`(...)`), senza lookaround.], [Sintassi Emacs (`\(...\)`).],
-  [Macro], [Niente `gensym`; la docstring si legge con `function-doc`, che cerca fra le macro un nome che non è una funzione; espanse a ogni valutazione.], [`gensym`, docstring, espansione memorizzata dal compilatore.],
+  [Macro], [Niente `gensym`; la docstring si legge con `function-doc`, che cerca fra le macro un nome che non è una funzione; espanse a ogni valutazione, salvo che l'ospite chieda la cache (`cache_macro_expansions`).], [`gensym`, docstring, espansione memorizzata dal compilatore.],
   [`yield`, `fiber`, `spawn`, atomi], [Presenti (@fiber, @thread).], [Assenti.],
   [`read`], [Solo da una stringa, che deve contenere un solo valore.], [Anche da buffer e marcatori; ignora ciò che segue il primo valore.],
   [JSON], [`false` e `null` sono i simboli `false` e `null`; `nil`, le liste e gli altri simboli non si scrivono; le chiavi escono ordinate.], [`:false` e `:null` per difetto, scelti con `:false-object` e `:null-object`; `nil` si scrive come `{}`; liste associative e plist diventano oggetti.],
@@ -2864,10 +2958,13 @@ primitiva.
 
 == Una nuova variante di `LispExp`
 
-È la modifica più invasiva. Vanno aggiornati: `PartialEq` e `Debug` in
-`lispexp.rs`, lo smistamento in `eval_step_permitted`, i predicati e la stampa
-nelle primitive di base (`lisp_display`, `format`, `eq`), e --- se la variante
-è un contenitore --- `form_to_data`, `data_to_form` ed `eval_backquote`. Prima
+È la modifica più invasiva dentro il crate, non per gli host: `LispExp` è
+`#[non_exhaustive]`. Vanno aggiornati: `PartialEq` e `Debug` in `lispexp.rs`,
+lo smistamento in `eval_step_permitted`, i predicati e la stampa nelle
+primitive di base (`lisp_display`, `format`, `eq`), e --- se la variante è un
+contenitore --- `is_container` e lo svuotamento iterativo in `types.rs`,
+`form_to_data`, `data_to_form` ed `eval_backquote`. `HashTable` è l'esempio
+più recente. Prima
 di farlo, conviene chiedersi se un `Atom`, una `Map` o un dato agganciato
 dall'host non bastino.
 

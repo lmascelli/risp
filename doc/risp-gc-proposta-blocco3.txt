@@ -1,0 +1,98 @@
+PROPOSTA PER GC-RISP: TABELLE HASH MUTABILI E CACHE DELLE ESPANSIONI
+===================================================================
+
+Solo progettazione: nessuna patch e nessun cambiamento. Base letta: main
+4d71595 e gc-risp 70edf77, in sola lettura. In gc-risp oggi c'e l'arena a
+pagine con slot e generation, Value = Integer | Object(ObjectRef { runtime_id,
+slot, generation }) e Object = String. Le proposte presuppongono che cons,
+lambda e simboli diventino oggetti dell'arena, come previsto.
+
+
+1. TABELLE HASH MUTABILI (RI-7)
+-------------------------------
+
+Problema. Sul main le mappe sono immutabili con chiavi stringa: ogni
+map-insert copia la mappa, e 4000 inserimenti costano 317 ms (crescita
+quadratica). Non ci sono make-hash-table, gethash e puthash.
+
+Proposta.
+- Un nuovo Object::HashTable { test, map }, allocato nell'arena. L'identita
+  e quella dell'ObjectRef, quindi eq confronta le tabelle.
+- test e eq, eql o equal. Per eq ed eql la chiave e il Value stesso: un
+  intero, i bit di un float, oppure l'ObjectRef con slot e generation. Per
+  equal la chiave e un hash strutturale, come sxhash-equal di Emacs: le
+  stringhe per contenuto, le cons per struttura, con fuel per nodo come
+  equal (B5). Se si modifica una chiave dopo averla inserita il
+  comportamento non e definito, come in Emacs; va documentato.
+- API come in Emacs: make-hash-table (:test, :size), gethash KEY TABLE
+  &optional DEFAULT, puthash, remhash, clrhash, hash-table-count, maphash,
+  hash-table-p, copy-hash-table, hash-table-keys e hash-table-values.
+- GC: la tabella traccia chiavi e valori. Le tabelle deboli (:weakness)
+  restano fuori dal primo passo.
+- Fuel: gethash, puthash e remhash costano 1 piu l'hash della chiave (per
+  nodo con equal). maphash costa 1 per voce, piu la funzione chiamata.
+- Stampa: #s(hash-table test equal data (k v ...)), la forma leggibile di
+  Emacs. Il lettore puo arrivare dopo.
+- In rsedit: i cicli di map-insert passano a puthash. Le mappe immutabili
+  restano come sono.
+
+Da decidere.
+(a) Una tabella puo passare da un thread all'altro? Consiglio di no: la
+    tabella appartiene al suo runtime, e per condividere dati fra thread si
+    usano gli atomi, che esistono gia.
+(b) Cosa succede se maphash modifica la tabella mentre la percorre?
+    Consiglio di percorrere una copia delle coppie, cosi ogni modifica e
+    sicura al prezzo di O(n) di memoria. In Emacs, invece, e permesso solo
+    modificare la voce corrente.
+
+Verifiche. 4000 puthash in tempo lineare, contro i 317 ms di map-insert.
+Semantica di eq, eql ed equal, con stringhe uguali ma non identiche. GC:
+una tabella raggiungibile tiene vivi i suoi valori, una non raggiungibile
+viene raccolta. Il fuel ferma un maphash su un milione di voci. Un maphash
+che modifica la tabella.
+
+
+2. CACHE DELLE ESPANSIONI DELLE MACRO (RI-4, RISP-25)
+-----------------------------------------------------
+
+Problema. Ogni valutazione riespande la macro: il costo e 3.8 volte quello
+della forma gia espansa. Sul main abbiamo deciso di non fare la cache finche
+durata e invalidazione non sono chiare.
+
+Perche in gc-risp diventa fattibile. Una forma e un ObjectRef stabile, e la
+generation dello slot impedisce che una forma raccolta venga scambiata con
+una nuova allocata nello stesso slot. La forma e quindi una chiave sicura
+per un punto di chiamata.
+
+Proposta.
+- Una tabella nel runtime: forma (ObjectRef) -> (macro usata, espansione).
+- Un hit vale solo se la macro che il simbolo in testa trova adesso, con la
+  ricerca normale, e lo stesso oggetto (eq) registrato nella voce. Cosi
+  sono corrette anche le ridefinizioni e le macro definite in un ambiente
+  annidato, senza un contatore globale da tenere al passo. La ricerca costa
+  quanto oggi; si risparmia l'espansione.
+- Durata: la voce non deve tenere viva la forma da sola. Va trattata come un
+  effimero: l'espansione e viva solo se e marcata la forma, e il GC elimina
+  le voci delle forme morte. Fra una raccolta e l'altra, il controllo sulla
+  generation basta a ignorare le voci scadute.
+- Fuel: l'espansione si paga quando avviene, cioe una volta per punto di
+  chiamata.
+- Semantica che cambia: una macro con effetti collaterali durante
+  l'espansione li produce una volta per punto di chiamata, non a ogni
+  valutazione. E cio che fa Emacs con l'espansione anticipata al
+  caricamento. Va documentato, con un interruttore per disattivare la cache
+  quando si fa debug.
+
+Da decidere.
+(c) Come si verifica un hit: con l'identita della macro, come consiglio,
+    oppure con un contatore globale che cresce a ogni defmacro, che e piu
+    economico ma invalida tutto a ogni definizione.
+(d) Se si accetta il cambiamento sugli effetti collaterali, come consiglio,
+    oppure se si espande solo per le macro dichiarate pure.
+
+Verifiche. Una macro con un contatore nell'espansione, valutata 1000 volte:
+l'espansione avviene 1 volta. Dopo la ridefinizione della macro si usa la
+nuova espansione. La stessa forma, valutata in un ambiente con una macro
+locale omonima, da l'espansione giusta. Una forma raccolta perde la sua
+voce, cosa che si controlla dalle statistiche dell'arena. A/B sul caso
+misurato del 3.8x.

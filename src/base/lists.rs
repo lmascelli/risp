@@ -28,7 +28,7 @@ fn primitive_add_to_list<T: LispContext>(
         })
     } else {
         if let LispExp::Symbol(list_name) = &args[0] {
-            if let Some(list) = env.get_variable(&list_name).filter(is_list_value) {
+            if let Some(list) = env.variable(list_name).filter(is_list_value) {
                 // Every cell and every comparison is paid for before the
                 // variable changes: a budget that runs out leaves it as it was.
                 let mut new_list = expect_list(&list, ctx)?;
@@ -42,7 +42,7 @@ fn primitive_add_to_list<T: LispContext>(
                 }
                 added.reverse();
                 added.append(&mut new_list);
-                env.update_variable(list_name, LispExp::proper_list(added));
+                let _ = env.assign(list_name, LispExp::proper_list(added));
                 Ok(args[0].clone())
             } else {
                 Err(EvalError::RuntimeMessage(format!(
@@ -82,7 +82,7 @@ fn primitive_append_to_list<T: LispContext>(
         })
     } else {
         if let LispExp::Symbol(list_name) = &args[0] {
-            if let Some(list) = env.get_variable(&list_name).filter(is_list_value) {
+            if let Some(list) = env.variable(list_name).filter(is_list_value) {
                 // Paid for in full before the variable changes, as in add-to-list.
                 let mut new_list = expect_list(&list, ctx)?;
                 for item in &args[1..] {
@@ -90,7 +90,7 @@ fn primitive_append_to_list<T: LispContext>(
                         new_list.push(item.clone());
                     }
                 }
-                env.update_variable(list_name, LispExp::proper_list(new_list));
+                let _ = env.assign(list_name, LispExp::proper_list(new_list));
                 Ok(args[0].clone())
             } else {
                 Err(EvalError::RuntimeMessage(format!(
@@ -128,7 +128,7 @@ fn primitive_remove_from_list<T: LispContext>(
         })
     } else {
         if let LispExp::Symbol(list_name) = &args[0] {
-            if let Some(list) = env.get_variable(&list_name).filter(is_list_value) {
+            if let Some(list) = env.variable(list_name).filter(is_list_value) {
                 // Paid for in full before the variable changes, as in add-to-list.
                 let mut new_list = vec![];
                 for el in expect_list(&list, ctx)? {
@@ -136,7 +136,7 @@ fn primitive_remove_from_list<T: LispContext>(
                         new_list.push(el);
                     }
                 }
-                env.update_variable(list_name, LispExp::proper_list(new_list));
+                let _ = env.assign(list_name, LispExp::proper_list(new_list));
                 Ok(args[0].clone())
             } else {
                 Err(EvalError::RuntimeMessage(format!(
