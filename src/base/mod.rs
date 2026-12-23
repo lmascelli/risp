@@ -558,6 +558,8 @@ mod sequences;
 mod strings;
 mod symbols;
 
+pub(crate) use inspect::documented_call;
+
 /// Register native functions and their Lisp docstrings in an environment.
 ///
 /// Risp installs its own primitives through this, and a host can do the same.

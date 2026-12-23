@@ -24,6 +24,32 @@ spawned thread. The crate documentation (`cargo doc --open`) covers native
 functions and what `risp::native` offers to write them, `call_callable` for
 callbacks, and fuel metering with `FuelMeter`.
 
+## From C
+
+A module is a shared library whose functions become Lisp functions. It is
+built with `include/risp_module.h` alone, which also documents the interface:
+there is no library to link against.
+
+```c
+#include "risp_module.h"
+
+static risp_value add(risp_env *env, size_t count,
+                      const risp_value *arguments, void *data)
+{
+    int64_t a = risp_get_integer(env, arguments[0]);
+    int64_t b = risp_get_integer(env, arguments[1]);
+    return risp_make_integer(env, a + b);
+}
+
+RISP_MODULE(env)
+{
+    risp_define(env, "my-add", 2, 2, add, "(my-add A B): Return A plus B.");
+}
+```
+
+The host opens the library, and gives the `risp_module_init` it exports to
+`risp::module::init`.
+
 ## Limits today
 
 - Numbers are `f64`; there is no separate integer type.
@@ -49,6 +75,8 @@ callbacks, and fuel metering with `FuelMeter`.
 - `man/risp-base-index.txt`: every base function, macro and special form,
   and the behavior that differs from Emacs Lisp. The same text is
   `risp::BASE_FUNCTION_INDEX`.
+- `include/risp_module.h`: the interface for modules in C. The same text is
+  `risp::module::HEADER`.
 - `doc/architettura-interprete.typ` (Italian): how the interpreter works.
   Some sections still describe older code; RISP-22 in `doc/todo.txt` lists
   them.
@@ -64,3 +92,13 @@ cargo test
 
 The performance suites are ignored by default; `PERFORMANCE.md` gives the
 commands.
+
+The tests of modules build one with the C compiler, `$CC` or else `cc`
+(`clang` on Windows). Without one they are skipped, except in CI.
+
+`include/risp_module.h` is written from the table in `src/module.rs`, and a
+test fails when the two differ. To write it again after changing the table:
+
+```
+RISP_WRITE_HEADER=1 cargo test header
+```

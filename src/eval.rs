@@ -46,10 +46,12 @@ thread_local! {
     static EVAL_STACK_BUDGET: Cell<usize> = const { Cell::new(0) };
 }
 
-struct EvalDepthGuard;
+/// One step of evaluation on this thread's native stack, for as long as it
+/// lives: what bounds how deep they nest.
+pub(crate) struct EvalDepthGuard;
 
 impl EvalDepthGuard {
-    fn enter<T: LispContext>(ctx: &T) -> Result<Self, EvalError<T>> {
+    pub(crate) fn enter<T: LispContext>(ctx: &T) -> Result<Self, EvalError<T>> {
         let here = stack_position();
         EVAL_DEPTH.with(|depth| {
             let current = depth.get();

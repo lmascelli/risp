@@ -82,6 +82,45 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # Un modulo in C dipende dal compilatore e dal caricatore di librerie del
+  # sistema, il resto di risp no: qui girano solo i suoi test. Su Linux li
+  # esegue già il job qui sopra.
+  modules:
+    name: Moduli in C (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, windows-2022]
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+
+      - name: Test
+        run: cargo test --locked --lib -- module_tests header_tests
+
+      # I test usano clang: con MSVC, l'altro compilatore di Windows,
+      # l'intestazione deve compilare senza avvisi. 4100 sono i parametri
+      # non usati, che una funzione di un modulo può avere.
+      - name: Intestazione con MSVC
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          cd /d "%RUNNER_TEMP%"
+          cl /nologo /LD /W4 /WX /wd4100 "/I%GITHUB_WORKSPACE%\include" "%GITHUB_WORKSPACE%\src\tests\module_tests.c"
+
   lint:
     name: Lint
     runs-on: ubuntu-22.04

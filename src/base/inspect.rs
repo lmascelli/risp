@@ -136,15 +136,18 @@ const FUNCTION_ARGLIST_DOC: &str = "(function-arglist SYMBOL): Return how the fu
      (function-arglist 'greet) => (\"who\" \"&optional\" \"loudly\")\n\
      (function-arglist 'nth)   => (\"N\" \"LIST\")";
 
-/// The arguments in the call a primitive's documentation begins with, as
-/// `(name ARGS): ...`; none when it does not begin with one.
-fn documented_arguments(doc: &str) -> impl Iterator<Item = &str> {
+/// The call a function's documentation begins with, `name ARGS` out of
+/// `(name ARGS): ...`; empty when it does not begin with one.
+pub(crate) fn documented_call(doc: &str) -> &str {
     let line = doc.lines().next().unwrap_or_default();
-    let call = line
-        .strip_prefix('(')
+    line.strip_prefix('(')
         .and_then(|call| call.split_once("):"))
-        .map_or("", |(call, _)| call);
-    call.split_whitespace().skip(1)
+        .map_or("", |(call, _)| call)
+}
+
+/// The arguments in the call a primitive's documentation begins with.
+fn documented_arguments(doc: &str) -> impl Iterator<Item = &str> {
+    documented_call(doc).split_whitespace().skip(1)
 }
 
 fn primitive_function_arglist<T: LispContext>(

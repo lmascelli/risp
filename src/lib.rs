@@ -24,7 +24,8 @@
 //!
 //! Register native functions with [`native::Registry`], or with
 //! [`Env::set_function`] and [`LispExp::primitive`]; both [`native::Registry`]
-//! and [`LispPrimitive`] include a complete example. Use [`call_callable`] to invoke
+//! and [`LispPrimitive`] include a complete example. Functions written in C come
+//! from shared libraries, through [`module`]. Use [`call_callable`] to invoke
 //! callbacks from Rust with already evaluated arguments. [`bootstrap_vm`] also
 //! runs a diagnostic script, whose bindings stay local to it; the example above
 //! initializes an environment without that script.
@@ -48,6 +49,7 @@ mod fuel;
 mod hash_table;
 mod json;
 mod lispexp;
+pub mod module;
 mod parser;
 mod printer;
 mod source_map;

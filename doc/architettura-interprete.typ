@@ -113,6 +113,7 @@ il rimando.
   [`utils.rs`], [Arità, grammatica dei parametri, legame degli argomenti, conversione dati → forme, mappatura errori → condizioni.],
   [`fuel.rs`], [Il meccanismo del carburante (@carburante). Non dipende da nulla e il valutatore non lo usa direttamente: serve all'host per implementare `consume_fuel`.],
   [`handshake.rs`], [`bootstrap_vm`: crea l'ambiente radice, installa le primitive e verifica che l'interprete funzioni.],
+  [`module.rs`], [Il confine con i moduli scritti in C, l'unico file della libreria con codice `unsafe` (@moduli-c). La loro intestazione è `include/risp_module.h`, accanto a `src/`.],
   [`base/`], [Le 157 primitive indipendenti dall'host, in sedici moduli, e le sette macro del preludio (@primitive-base).],
   [`tests/`], [I test dell'interprete, eseguiti con il contesto `()`.],
 )
@@ -123,7 +124,8 @@ Le dipendenze che scavalcano un livello non sono disegnate: `handshake.rs`, per
 esempio, chiama direttamente anche `eval` e `Parser`.
 
 #canvas(height: 6.3cm)[
-  #node(6.6cm, 0.4cm, 13.0cm, 0.7cm, [`handshake.rs` --- `bootstrap_vm`: la radice, le primitive, lo script di verifica])
+  #node(4.6cm, 0.4cm, 9.0cm, 0.7cm, [`handshake.rs` --- la radice, le primitive, la verifica])
+  #node(11.4cm, 0.4cm, 3.4cm, 0.7cm, [`module.rs` --- C])
   #node(6.6cm, 1.6cm, 13.0cm, 0.7cm, [`base/` --- 157 primitive di base e 7 macro], fill: paper)
   #node(4.9cm, 2.8cm, 9.6cm, 0.7cm, [`eval.rs` --- il valutatore])
   #node(11.6cm, 2.8cm, 3.0cm, 0.7cm, [`parser.rs`])
@@ -132,7 +134,8 @@ esempio, chiama direttamente anche `eval` e `Parser`.
   #carrow((3.8cm, 4.0cm), (3.2cm, 4.0cm))
   #node(8.05cm, 4.0cm, 2.9cm, 0.7cm, [`error.rs`])
   #node(6.6cm, 5.3cm, 13.0cm, 0.75cm, [`lispexp.rs` · `types.rs` · `context.rs` --- i tipi, che si nominano a vicenda], fill: paper)
-  #carrow((6.6cm, 0.75cm), (6.6cm, 1.25cm))
+  #carrow((4.6cm, 0.75cm), (4.6cm, 1.25cm))
+  #carrow((11.4cm, 0.75cm), (11.4cm, 1.25cm))
   #carrow((4.9cm, 1.95cm), (4.9cm, 2.45cm))
   #carrow((11.6cm, 1.95cm), (11.6cm, 2.45cm))
   #carrow((2.6cm, 3.15cm), (1.65cm, 3.65cm))
@@ -2717,12 +2720,104 @@ verifica.
   [JSON], [`parse_json`, `write_json`, `JsonError`],
   [host], [`LispContext`, `exact_arity`, `some_arguments`],
   [carburante], [`FuelMeter`, `FuelScope`, `DEFAULT_FUEL`, `set_remaining`, `measure`; `measure` non è più riservato ai test: esegue un corpo con un budget di misura e restituisce le unità spese],
+  [moduli in C], [nel modulo `module`: `init`, `Init`, `CEnv`, `INIT_SYMBOL` e `HEADER`, il testo dell'intestazione, che l'host può dare a chi scrive moduli],
   [documentazione], [`BASE_FUNCTION_INDEX`, il testo del manuale delle primitive di base (`man/risp-base-index.txt`), che l'host può copiare nella propria documentazione],
 )
 
 Il resto, compresi `ConsCell`, `SharedAtom`, `SharedHashTable`, `SharedFiber`
 e le funzioni di `utils.rs` come `data_to_form`, resta interno al crate. Chi
 incorpora Risp dipende da questo crate; l'editor rsedit è uno di questi host.
+
+== I moduli in C <moduli-c>
+
+Un modulo è una libreria dinamica, scritta in C o in C++, le cui funzioni
+diventano funzioni Lisp. Questo è un modulo intero:
+
+```c
+#include "risp_module.h"
+
+static risp_value add(risp_env *env, size_t count,
+                      const risp_value *arguments, void *data)
+{
+    int64_t a = risp_get_integer(env, arguments[0]);
+    int64_t b = risp_get_integer(env, arguments[1]);
+    return risp_make_integer(env, a + b);
+}
+
+RISP_MODULE(env)
+{
+    risp_define(env, "my-add", 2, 2, add, "(my-add A B): Return A plus B.");
+}
+```
+
+Per compilarlo basta l'intestazione. #strong[Non c'è una libreria di Risp a cui
+collegarlo]: il modulo esporta una sola funzione, `risp_module_init`, scritta
+dalla macro `RISP_MODULE`, e Risp le consegna una tabella di puntatori a
+funzione. Le `risp_...` che il modulo chiama sono funzioni `static inline`
+dell'intestazione, che passano dalla tabella.
+
+#canvas(height: 4.5cm)[
+  #node(1.6cm, 0.9cm, 3.0cm, 1.0cm, [*host*: apre la\ libreria], fill: accent.lighten(85%))
+  #node(7.1cm, 0.9cm, 3.8cm, 1.0cm, [`module::init`])
+  #node(14.5cm, 0.9cm, 3.2cm, 1.0cm, [C:\ `risp_module_init`], fill: paper)
+  #carrow((3.1cm, 0.9cm), (5.2cm, 0.9cm), label: [`INIT_SYMBOL`], dy: -7pt)
+  #carrow((9.0cm, 0.7cm), (12.9cm, 0.7cm), label: [la tabella], dy: -7pt)
+  #carrow((12.9cm, 1.1cm), (9.0cm, 1.1cm), label: [`make_function`, `defalias`], dy: 7pt)
+  #note(0.1cm, 1.85cm)[al caricamento ↑\ a ogni chiamata ↓]
+  #node(1.6cm, 3.4cm, 3.0cm, 1.0cm, [*valutatore*\ `(my-add 40 2)`], fill: paper)
+  #node(7.1cm, 3.4cm, 3.8cm, 1.4cm, [`LispExp::Native`:\ arità, thread, profondità,\ nuova `risp_env`])
+  #node(14.5cm, 3.4cm, 3.2cm, 1.0cm, [C:\ `add(env, 2, ...)`], fill: paper)
+  #carrow((3.1cm, 3.4cm), (5.2cm, 3.4cm))
+  #carrow((9.0cm, 3.2cm), (12.9cm, 3.2cm), label: [gli argomenti], dy: -7pt)
+  #carrow((12.9cm, 3.6cm), (9.0cm, 3.6cm), label: [`get_integer`, `funcall`...], dy: 7pt)
+]
+
+Aprire la libreria tocca all'host, perché Risp non conosce file. L'host prende
+da essa la funzione di nome `INIT_SYMBOL` e la passa a `module::init` con
+l'ambiente radice. Non deve chiuderla mai: le funzioni Lisp puntano dentro di
+essa.
+
+#ref-table(
+  columns: (4.1cm, 1fr, 1fr),
+  header: ([Regola], [Perché], [Che cosa è stato scartato]),
+  [Una tabella, nessuna libreria], [Un modulo si compila allo stesso modo su Linux, macOS e Windows, e non dipende dall'eseguibile che lo carica.], [Le funzioni esportate dall'eseguibile: su Windows vogliono una libreria di importazione per ogni host.],
+  [Un `risp_value` vale solo nella chiamata che lo ha dato], [È un numero, non un puntatore a un `LispExp`: C non vede come sono fatti i valori, che possono cambiare, e usarne uno scaduto è un errore Lisp.], [Riferimenti contati da C: un conteggio sbagliato corrompe la memoria.],
+  [Poche funzioni nella tabella], [`risp_call(env, "nome", ...)` raggiunge ogni funzione Lisp, dell'interprete e dell'host, senza cambiare l'interfaccia.], [Una funzione C per ogni primitiva.],
+  [Un'uscita resta in sospeso finché C non ritorna], [Errori, `throw` e interruzioni attraversano C senza saltarne le pulizie. Le funzioni chiamate dopo non fanno nulla, quindi C può controllare una volta sola.], [`longjmp`, che salta i `Drop` di Rust e ciò che C doveva liberare.],
+  [Interi e frazionari separati], [Oggi un numero è un `f64`, e un intero che non ci sta esatto è un errore. Con un tipo intero l'interfaccia resterebbe la stessa.], [Soltanto `double`.],
+  [Una funzione gira sul thread che ha caricato il modulo], [Molte librerie C non reggono più thread insieme, e Lisp può chiamare da ognuno. Una funzione che li regge lo dice con `RISP_ANY_THREAD`.], [Un lock per tutti i moduli: un lavoro in sottofondo fermerebbe l'host.],
+)
+
+Risp controlla ciò che può: i valori, che i testi siano UTF-8, gli interi, la
+profondità delle chiamate, il carburante; e un panico di Rust diventa un errore
+prima di arrivare in C. Non può controllare la memoria del modulo: un puntatore
+sbagliato in C chiude il processo dell'host.
+
+=== L'intestazione è generata
+
+La tabella è dichiarata una volta, dalla macro `api!` di `module.rs`. Dalle
+stesse righe vengono la struttura che C legge e, nei test, il testo di
+`include/risp_module.h`: nomi, tipi e commenti. Il test
+`the_header_is_the_one_the_table_writes` fallisce se il file non corrisponde;
+con la variabile `RISP_WRITE_HEADER` lo riscrive (@estendere-moduli).
+
+Sono stati scartati `cbindgen`, uno strumento in più da installare, che non
+scriverebbe le funzioni `static inline`, e un `build.rs`, che riscriverebbe un
+sorgente a ogni compilazione, anche a chi usa Risp come dipendenza.
+
+=== Versioni
+
+La tabella comincia con la propria misura, e un modulo dichiara quella per cui
+è stato compilato. Un modulo vecchio gira quindi su un Risp più nuovo; uno più
+nuovo di Risp viene rifiutato con un errore, senza eseguirlo. Perché valga, le
+funzioni si aggiungono solo in fondo alla tabella, e dopo il primo rilascio che
+la contiene nessuna cambia. A quel rilascio va messa in `tests/` una copia
+dell'intestazione, con cui compilare anche il modulo di prova: è il controllo
+che i moduli già compilati continuino a girare.
+
+Fuori dalla prima versione, finché un modulo vero non li chiede: riferimenti
+che durano più di una chiamata (un valore si lascia a Lisp con `put`), oggetti
+C dentro un valore Lisp, la cattura di un errore da C, il testo senza copia.
 
 == Migrazione da 0.1 a 0.2 <migrazione>
 
@@ -3010,6 +3105,19 @@ più recente. Prima
 di farlo, conviene chiedersi se un `Atom`, una `Map` o un dato agganciato
 dall'host non bastino.
 
+== Una nuova funzione per i moduli in C <estendere-moduli>
+
+Prima di aggiungerla, conviene chiedersi se `risp_call` con il nome di una
+funzione Lisp non basti.
+
++ Aggiungi una riga in fondo a `api!`, in `module.rs`. Il suo commento diventa
+  quello dell'intestazione, quindi è scritto per chi programma in C.
++ Scrivi la funzione con quel nome, facendola passare da `answer`: è lui che
+  paga il carburante, ferma i panici e lascia in sospeso le uscite.
++ Se usa un tipo nuovo, scrivi in `c_types!` come si chiama in C.
++ Riscrivi l'intestazione con `RISP_WRITE_HEADER=1 cargo test header`.
++ Chiamala da `tests/module_tests.c` e provala in `tests/module_tests.rs`.
+
 == I test
 
 I test stanno in `tests/` e girano con il contesto `()`; `tests/perf/` contiene
@@ -3036,6 +3144,8 @@ le misure di tempo, carburante e allocazioni, separate dai test ordinari.
   [`base_env_tests.rs`, `documentation_tests.rs`, `symbol_tests.rs`], [primitive di base, docstring, proprietà],
   [`json_tests.rs`], [JSON in lettura e scrittura, posizioni degli errori, rifiuti, annidamento, carburante; la misura su 1 MB è un test ignorato da lanciare a parte],
   [`read_print_tests.rs`], [`read`, `prin1-to-string`, giro completo per ogni tipo, rifiuti, profondità],
+  [`module_tests.rs`, `module_tests.c`], [un modulo in C compilato, caricato e chiamato da Lisp; vuole un compilatore C, e senza viene saltato, salvo in CI],
+  [`header_tests.rs`], [l'intestazione dei moduli uguale alla tabella da cui viene],
   [`vector_map_tests.rs`], [primitive di vettori e mappe, copie, ordine delle chiavi, carburante],
 )
 
@@ -3055,6 +3165,7 @@ le misure di tempo, carburante e allocazioni, separate dai test ordinari.
 / Carburante: il numero di passi che uno scope può ancora eseguire.
 / Frame (di fiber): la descrizione di un blocco sospeso, cioè di che cosa resta da eseguire.
 / Frame (di backtrace): una voce della pila delle chiamate tenuta dall'host.
+/ Modulo in C: una libreria dinamica le cui funzioni diventano funzioni Lisp.
 / Host: il programma che incorpora l'interprete e fornisce `T: LispContext`.
 
 == Mantenere aggiornato questo manuale
@@ -3067,6 +3178,7 @@ controlla le sezioni che descrivono la parte modificata:
 - nuova variante di `EvalError` con condizione propria → @errori;
 - nuova primitiva di base o nuovo modulo → @primitive-base;
 - nuovo metodo di `LispContext` → @contratto;
+- nuova funzione per i moduli in C → @moduli-c, se cambia una regola;
 - nuovo stato per thread → @thread;
 - comportamento allineato o reso diverso da Emacs → @differenze;
 - difetto corretto → aggiorna la descrizione e togli il rimando, poi

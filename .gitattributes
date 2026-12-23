@@ -2,3 +2,4 @@
 # line endings into CRLF would put a carriage return at the end of each line.
 *.lisp text eol=lf
 man/*.txt text eol=lf
+include/*.h text eol=lf

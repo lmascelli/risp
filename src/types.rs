@@ -452,7 +452,7 @@ pub type LispPrimitive<T> = fn(&[LispExp<T>], Arc<Env<T>>, &T) -> Result<LispExp
 /// A host callable that can capture owned state.
 ///
 /// Captured state must be safe to share between evaluation threads.
-/// This Rust interface is not a C ABI.
+/// This Rust interface is not a C ABI: [`crate::module`] has one.
 pub type LispNative<T> = dyn Fn(&[LispExp<T>], Arc<Env<T>>, &T) -> Result<LispExp<T>, EvalError<T>>
     + Send
     + Sync
