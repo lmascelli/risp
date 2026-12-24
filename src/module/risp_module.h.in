@@ -1,0 +1,204 @@
+/*
+ * risp_module.h - for modules of risp written in C or C++.
+ *
+ * Written by build.rs from the sources of risp: do not edit it.
+ *
+ * A module is a shared library whose functions become Lisp functions. This
+ * file is all that it needs of risp. There is no library to link against:
+ * risp gives the module its functions when it loads it.
+ *
+ *     #include "risp_module.h"
+ *
+ *     static risp_value add(risp_env *env, size_t count,
+ *                           const risp_value *arguments, void *data)
+ *     {
+ *         int64_t a = risp_get_integer(env, arguments[0]);
+ *         int64_t b = risp_get_integer(env, arguments[1]);
+ *         return risp_make_integer(env, a + b);
+ *     }
+ *
+ *     RISP_MODULE(env)
+ *     {
+ *         risp_define(env, "my-add", 2, 2, add,
+ *                     "(my-add A B): Return A plus B.");
+ *     }
+ *
+ * `cc -shared -fPIC` builds it on Linux and macOS, and `cl /LD` on Windows.
+ * The manual page risp-modules has longer examples, and tells how a module is
+ * loaded.
+ *
+ * VALUES
+ *   A risp_value stands for a Lisp value in the call that gave it, and is an
+ *   error in any other. NULL stands for nil. To keep a value from one call to
+ *   the next, leave it to Lisp: `put' hangs it on a symbol, and `get' gives it
+ *   back. The risp_env is for the call too: do not keep it.
+ *
+ * ERRORS
+ *   A function that fails leaves an exit pending: an error, a throw, or the
+ *   user's interruption. Until the C function returns, every function here
+ *   then does nothing and returns NULL or 0; risp_exit_pending returns 1,
+ *   and so does risp_charge. When the C function returns, the exit goes on
+ *   in Lisp, whatever was returned. So C needs no check after each call, but
+ *   it does before something that only makes sense if the calls went well.
+ *   Neither longjmp nor a C++ exception may leave a C function.
+ *
+ * MEMORY
+ *   What risp returns is risp's, and lasts until the C function returns. What
+ *   a module allocates, the module frees.
+ *
+ * TIME
+ *   Each function here costs a unit of fuel, and a long text costs more, so a
+ *   loop that calls one can be interrupted, if it ends when an exit is
+ *   pending. A long computation has to call risp_exit_pending now and then.
+ *
+ * THREADS
+ *   A function runs only on the thread that loaded it, unless it was made
+ *   with RISP_ANY_THREAD: then any thread may call it, and several at once.
+ *   A thread that the module starts cannot call risp: there every function
+ *   here does as when an exit is pending.
+ *
+ * UNLOADING
+ *   Risp can unload a module when none of its functions is running. It takes
+ *   their names away, frees their data with the finalizers, and calls
+ *   RISP_MODULE_CLOSE, if the module has it. Then the library is closed, and
+ *   its code and its variables are gone. What would still use them has to be
+ *   stopped by RISP_MODULE_CLOSE: a thread that the module started, or a
+ *   function that it gave to another library.
+ */
+#ifndef RISP_MODULE_H
+#define RISP_MODULE_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+#ifdef __cplusplus
+#define RISP_EXTERN extern "C"
+extern "C" {
+#else
+#define RISP_EXTERN extern
+#endif
+
+#ifdef _WIN32
+#define RISP_EXPORT RISP_EXTERN __declspec(dllexport)
+#else
+#define RISP_EXPORT RISP_EXTERN __attribute__((visibility("default")))
+#endif
+
+/* One call of a C function: it ends when the function returns. */
+typedef struct risp_env risp_env;
+
+/* A Lisp value, in the call that gave it. */
+typedef struct risp_object *risp_value;
+
+/* A C function that Lisp can call, with COUNT values at ARGUMENTS. */
+typedef risp_value (*risp_function)(risp_env *env, size_t count,
+                                    const risp_value *arguments, void *data);
+
+/* What frees the DATA that a function was made with. */
+typedef void (*risp_finalizer)(void *data);
+
+/* For the MAX of a function that takes any number of arguments. */
+#define RISP_MANY ((size_t)-1)
+
+/* A flag of risp_make_function: any thread may call the function. */
+#define RISP_ANY_THREAD @ANY_THREAD@
+
+/* The functions that risp gives a module, which calls them by those below. */
+typedef struct risp_api {
+    size_t size;
+    @FIELDS@
+} risp_api;
+
+struct risp_env {
+    const risp_api *api;
+};
+
+@FUNCTIONS@
+
+/* Return 1 when an exit is pending, and 0 when none is. */
+static inline int risp_exit_pending(risp_env *env)
+{
+    return risp_charge(env, 1);
+}
+
+/* Return the string TEXT, which ends with a NUL. */
+static inline risp_value risp_text(risp_env *env, const char *text)
+{
+    return risp_make_string(env, text, strlen(text));
+}
+
+/* Call the Lisp function NAME as risp_funcall does. */
+static inline risp_value risp_call(risp_env *env, const char *name,
+                                   size_t count, const risp_value *arguments)
+{
+    return risp_funcall(env, risp_intern(env, name), count, arguments);
+}
+
+/* Leave pending the condition `error' with MESSAGE, and return NULL. */
+static inline risp_value risp_error(risp_env *env, const char *message)
+{
+    risp_value arguments[2];
+    arguments[0] = risp_text(env, "%s");
+    arguments[1] = risp_text(env, message);
+    return risp_call(env, "error", 2, arguments);
+}
+
+/* Give the Lisp function FUNCTION a NAME. */
+static inline void risp_defalias(risp_env *env, const char *name,
+                                 risp_value function)
+{
+    risp_value arguments[2];
+    arguments[0] = risp_intern(env, name);
+    arguments[1] = function;
+    risp_call(env, "defalias", 2, arguments);
+}
+
+/* Define the Lisp function NAME: see risp_make_function for the others. */
+static inline void risp_define(risp_env *env, const char *name, size_t min,
+                               size_t max, risp_function function,
+                               const char *doc)
+{
+    risp_defalias(env, name, risp_make_function(env, min, max, function, doc,
+                                                NULL, NULL, 0));
+}
+
+/* What a module exports, for risp to call: the second only if it wants. */
+RISP_EXPORT size_t risp_module_init(risp_env *env);
+RISP_EXPORT void risp_module_close(risp_env *env);
+
+/*
+ * RISP_MODULE(env) { ... } is the function that runs when risp loads the
+ * module, to define its Lisp functions. In a risp older than this header it
+ * does not run, and loading the module is an error.
+ *
+ * When it leaves an exit pending the module is not loaded: risp takes back the
+ * functions, runs their finalizers and closes the library. The rest of what it
+ * did it has to undo itself, for RISP_MODULE_CLOSE is not called.
+ */
+#define RISP_MODULE(env)                                                      \
+    static void risp_module_load(risp_env *env);                              \
+    RISP_EXPORT size_t risp_module_init(risp_env *env)                        \
+    {                                                                         \
+        if (env->api->size >= sizeof(risp_api))                               \
+            risp_module_load(env);                                            \
+        return sizeof(risp_api);                                              \
+    }                                                                         \
+    static void risp_module_load(risp_env *env)
+
+/*
+ * RISP_MODULE_CLOSE(env) { ... }, which a module can do without, is the last
+ * of its functions to run when risp unloads it. No other can be called any
+ * more, nor made, and the finalizers have run. It can call Lisp.
+ *
+ * When it leaves an exit pending, that is the error of the unloading, and the
+ * library stays in memory: for what the module could not stop.
+ */
+#define RISP_MODULE_CLOSE(env)                                                \
+    RISP_EXPORT void risp_module_close(risp_env *env)
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

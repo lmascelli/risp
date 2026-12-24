@@ -1,14 +1,14 @@
 //! Modules in C: `module_tests.c` is built with the C compiler of the system
-//! and nothing of risp but its header, loaded, and called from Lisp.
+//! and nothing of risp but its header, loaded, called from Lisp, and unloaded.
 #[cfg(test)]
 mod tests {
-    use crate::module::{HEADER, INIT_SYMBOL, Init, init};
+    use crate::module::{HEADER, INIT_SYMBOL, Init, Module, init, install};
+    use crate::tests::c_compiler::{Built, build, symbol};
     use crate::{Env, EvalError, LispContext, LispExp, Parser, eval, setup_base_env};
-    use std::ffi::{CStr, c_void};
+    use std::ffi::{CStr, c_int, c_void};
     use std::path::{Path, PathBuf};
-    use std::process::Command;
     use std::sync::atomic::{AtomicU32, Ordering};
-    use std::sync::{Arc, Mutex, OnceLock};
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
     /// A host with a budget of fuel, and a log.
@@ -34,100 +34,12 @@ mod tests {
         }
     }
 
-    /// Where a library built by the tests goes: next to their executable.
-    fn library(name: &str) -> PathBuf {
-        let tests = std::env::current_exe().expect("the tests have a path");
-        let file = format!("risp-{name}-{}", std::process::id());
-        tests
-            .with_file_name(file)
-            .with_extension(std::env::consts::DLL_EXTENSION)
-    }
+    const SOURCE: &str = include_str!("module_tests.c");
 
-    /// Runs the C compiler, `$CC` or the one the system names, and fails with
-    /// what it says when it refuses the source. Returns `false`, having done
-    /// nothing, when there is none: only in CI is that a failure.
-    fn compile(arguments: &[&str]) -> bool {
-        let usual = if cfg!(windows) { "clang" } else { "cc" };
-        let compiler = std::env::var("CC").unwrap_or(usual.into());
-        let output = match Command::new(&compiler).args(arguments).output() {
-            Ok(output) => output,
-            Err(why) if std::env::var_os("CI").is_none() => {
-                eprintln!("skipped: no C compiler `{compiler}`: {why}");
-                return false;
-            }
-            Err(why) => panic!("no C compiler `{compiler}`: {why}"),
-        };
-        let said = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{compiler} {arguments:?}\n{said}");
-        true
-    }
-
-    /// Builds `module_tests.c` against the header in the directory INCLUDE,
-    /// and loads it. `None` without a C compiler.
-    fn build(name: &str, include: &Path, options: &[&str]) -> Option<Init> {
-        let source = concat!(env!("CARGO_MANIFEST_DIR"), "/src/tests/module_tests.c");
-        let library = library(name);
-        let include = format!("-I{}", include.display());
-        let output = library.display().to_string();
-        let mut arguments = vec!["-std=c99", "-O1", "-Wall", "-Wextra", "-Wpedantic"];
-        arguments.extend(["-Werror", "-Wno-unused-parameter", "-shared", &include]);
-        if cfg!(unix) {
-            arguments.push("-fPIC");
-        }
-        arguments.extend(options);
-        arguments.extend([source, "-o", &output]);
-        if !compile(&arguments) {
-            return None;
-        }
-        let symbol = load(&library, INIT_SYMBOL);
-        assert!(!symbol.is_null(), "{output} exports no {INIT_SYMBOL:?}");
-        // What is loaded no longer needs its file; Windows keeps it anyway.
-        let _ = std::fs::remove_file(&library);
-        // SAFETY: the header declares what it exports with this type.
-        Some(unsafe { std::mem::transmute::<*mut c_void, Init>(symbol) })
-    }
-
-    /// The address of SYMBOL in LIBRARY, which is never unloaded, or null.
-    #[cfg(unix)]
-    fn load(library: &Path, symbol: &CStr) -> *mut c_void {
-        use std::ffi::{CString, c_char, c_int};
-        use std::os::unix::ffi::OsStrExt;
-        unsafe extern "C" {
-            fn dlopen(file: *const c_char, flags: c_int) -> *mut c_void;
-            fn dlsym(library: *mut c_void, symbol: *const c_char) -> *mut c_void;
-        }
-        const RTLD_NOW: c_int = 2;
-        let file = CString::new(library.as_os_str().as_bytes()).expect("a path");
-        // SAFETY: two C strings, and a library whose loading runs nothing.
-        unsafe {
-            let library = dlopen(file.as_ptr(), RTLD_NOW);
-            assert!(!library.is_null(), "{file:?} is loaded");
-            dlsym(library, symbol.as_ptr())
-        }
-    }
-
-    /// The address of SYMBOL in LIBRARY, which is never unloaded, or null.
-    #[cfg(windows)]
-    fn load(library: &Path, symbol: &CStr) -> *mut c_void {
-        use std::ffi::c_char;
-        use std::os::windows::ffi::OsStrExt;
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn LoadLibraryW(file: *const u16) -> *mut c_void;
-            fn GetProcAddress(library: *mut c_void, symbol: *const c_char) -> *mut c_void;
-        }
-        let file: Vec<u16> = library.as_os_str().encode_wide().chain([0]).collect();
-        // SAFETY: two strings with a NUL, and a library whose loading runs nothing.
-        unsafe {
-            let handle = LoadLibraryW(file.as_ptr());
-            assert!(!handle.is_null(), "{} is loaded", library.display());
-            GetProcAddress(handle, symbol.as_ptr())
-        }
-    }
-
-    /// The directory of the header the crate carries.
-    fn include() -> &'static Path {
-        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/include"))
+    /// `module_tests.c`, built with OPTIONS into the library of a module that
+    /// is called `c-module`. `None` without a C compiler.
+    fn module(options: &[&str]) -> Option<Built> {
+        build("c-module", SOURCE, HEADER, options)
     }
 
     struct Lisp {
@@ -144,18 +56,27 @@ mod tests {
         }
 
         /// An interpreter with the module loaded, or `None` without a C
-        /// compiler. The library is one for all the tests of the process.
+        /// compiler.
         fn with_module() -> Option<Self> {
-            static MODULE: OnceLock<Option<Init>> = OnceLock::new();
-            let module = (*MODULE.get_or_init(|| build("module", include(), &[])))?;
             let lisp = Self::new();
-            lisp.load(module).expect("the module loads");
+            lisp.load(&module(&[])?.path()).expect("the module loads");
             Some(lisp)
         }
 
-        fn load(&self, module: Init) -> Result<(), EvalError<Host>> {
-            // SAFETY: `build` made it, and `load` never unloads it.
-            unsafe { init(module, self.env.clone(), &self.host) }
+        fn load(&self, library: &Path) -> Result<Module<Host>, EvalError<Host>> {
+            // SAFETY: `build` made it with the header.
+            unsafe { Module::load(library, &self.env, &self.host) }
+        }
+
+        fn unload(&self, module: &Module<Host>) -> Result<(), EvalError<Host>> {
+            module.unload(&self.env, &self.host)
+        }
+
+        /// Lets Lisp load the modules in DIRECTORIES.
+        fn install(&self, directories: &[&Path]) {
+            let directories: Vec<PathBuf> = directories.iter().map(PathBuf::from).collect();
+            // SAFETY: only the tests write there, with `build`.
+            unsafe { install(&self.env, move |_, _| directories.clone()) }
         }
 
         fn run(&self, source: &str) -> Result<LispExp<Host>, EvalError<Host>> {
@@ -175,11 +96,28 @@ mod tests {
 
         /// The message of the error that SOURCE ends with.
         fn failure(&self, source: &str) -> String {
-            match self.run(source) {
-                Err(EvalError::RuntimeMessage(message)) => message,
-                other => panic!("{source}: {other:?}"),
-            }
+            message(self.run(source))
         }
+    }
+
+    /// The message of the error that RESULT is.
+    fn message<R>(result: Result<R, EvalError<Host>>) -> String {
+        match result {
+            Err(EvalError::RuntimeMessage(message)) => message,
+            Err(other) => panic!("{other:?}"),
+            Ok(_) => panic!("it went well"),
+        }
+    }
+
+    /// Calls the function NAME of LIBRARY, which risp knows nothing of.
+    fn call_directly(library: &Path, name: &CStr) -> c_int {
+        let function = symbol(library, name);
+        assert!(!function.is_null(), "{name:?} is exported");
+        type Function = unsafe extern "C" fn() -> c_int;
+        // SAFETY: `module_tests.c` declares so those that the tests call.
+        let function = unsafe { std::mem::transmute::<*mut c_void, Function>(function) };
+        // SAFETY: as above.
+        unsafe { function() }
     }
 
     #[test]
@@ -376,13 +314,13 @@ mod tests {
                       (list (funcall a) (funcall a) (funcall b) (funcall a))";
         assert_eq!(lisp.value(source), "(1 2 1 3)");
         // Finalized when the last name of it goes, and not before.
-        lisp.value("(setq a (c-make-finalized) b a) (setq a nil)");
-        assert_eq!(lisp.value("(c-count-finalized)"), "0");
+        lisp.value("(setq a (c-make-finalized 1) b a) (setq a nil)");
+        assert_eq!(lisp.value("(c-finalized)"), "0");
         lisp.value("(setq b nil)");
-        assert_eq!(lisp.value("(c-count-finalized)"), "1");
+        assert_eq!(lisp.value("(c-finalized)"), "1");
         // And at once when the function could not be made.
-        assert!(lisp.failure("(c-make-refused)").contains("NULL"));
-        assert_eq!(lisp.value("(c-count-finalized)"), "101");
+        assert!(lisp.failure("(c-make-refused 2)").contains("NULL"));
+        assert_eq!(lisp.value("(c-finalized)"), "12");
     }
 
     #[test]
@@ -405,14 +343,48 @@ mod tests {
     }
 
     #[test]
-    fn an_error_while_loading_is_the_error_of_the_load() {
-        let Some(module) = build("fails", include(), &["-DFAILS_TO_LOAD"]) else {
+    fn a_kept_risp_env_is_that_of_the_call_that_runs_or_of_none() {
+        let Some(built) = module(&[]) else {
             return;
         };
         let lisp = Lisp::new();
-        let failed = format!("{:?}", lisp.load(module));
-        assert!(failed.contains("no dictionary"), "{failed}");
-        assert_eq!(lisp.value("(functionp 'c-add)"), "nil");
+        lisp.load(&built.path()).expect("the module loads");
+        lisp.value("(c-keep-env)");
+        assert_eq!(
+            lisp.value("(c-use-kept-env)"),
+            "\"of the call that is running\""
+        );
+        // Out of any call, on this thread and on one that risp did not start.
+        let refused = || call_directly(&built.path(), c"c_is_refused");
+        assert_eq!(refused(), 1);
+        let elsewhere = std::thread::scope(|threads| threads.spawn(refused).join());
+        assert_eq!(elsewhere.expect("the thread ends"), 1);
+        // Nor in a finalizer, though it runs in the middle of a call.
+        lisp.value("(setq a (c-make-finalized-with-risp))");
+        lisp.value("(c-call (lambda () (setq a nil)))");
+        assert_eq!(lisp.value("(c-was-refused-in-finalizer)"), "1");
+    }
+
+    #[test]
+    fn a_load_that_fails_leaves_nothing() {
+        let Some(built) = module(&["-DFAILS_TO_LOAD"]) else {
+            return;
+        };
+        let lisp = Lisp::new();
+        // Twice, for the library was not kept as one that is loaded.
+        for _ in 0..2 {
+            let failed = format!("{:?}", lisp.load(&built.path()).err());
+            assert!(failed.contains("no dictionary"), "{failed}");
+            assert_eq!(lisp.value("(functionp 'c-early)"), "nil");
+            assert_eq!(lisp.value("(functionp 'c-add)"), "nil");
+        }
+        // The data of its function was finalized: to see it, the library is
+        // kept open here, with its variables, through one load more.
+        assert_eq!(call_directly(&built.path(), c"c_finalized"), 0);
+        assert!(lisp.load(&built.path()).is_err());
+        assert_eq!(call_directly(&built.path(), c"c_finalized"), 7);
+        // What closes a module that was loaded did not run.
+        assert_eq!(lisp.value("(boundp 'finalized-before-closing)"), "nil");
     }
 
     #[test]
@@ -420,17 +392,389 @@ mod tests {
         // The header as it will be when the table has one function more.
         let newer = HEADER.replace("} risp_api;", "    void (*later)(void);\n} risp_api;");
         assert_ne!(newer, HEADER);
-        let include = library("newer-include").with_extension("");
-        std::fs::create_dir_all(&include).expect("a directory");
-        std::fs::write(include.join("risp_module.h"), newer).expect("a header");
-        let module = build("newer", &include, &[]);
-        std::fs::remove_dir_all(&include).expect("it is removed");
-        let Some(module) = module else {
+        let Some(built) = build("newer", SOURCE, &newer, &[]) else {
             return;
         };
         let lisp = Lisp::new();
-        let failed = format!("{:?}", lisp.load(module));
+        let failed = message(lisp.load(&built.path()));
         assert!(failed.contains("newer version of risp"), "{failed}");
         assert_eq!(lisp.value("(functionp 'c-add)"), "nil");
+    }
+
+    #[test]
+    fn what_is_no_module_is_refused() {
+        let lisp = Lisp::new();
+        let missing = message(lisp.load(Path::new("no-such-library.so")));
+        assert!(missing.contains("no-such-library.so"), "{missing}");
+        let manifest = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+        let text = message(lisp.load(Path::new(manifest)));
+        assert!(text.contains("Cargo.toml"), "{text}");
+        // A library, but one that exports no function for risp.
+        let Some(built) = module(&["-Drisp_module_init=other"]) else {
+            return;
+        };
+        let other = message(lisp.load(&built.path()));
+        assert!(other.contains("RISP_MODULE is missing"), "{other}");
+    }
+
+    #[test]
+    fn a_module_cannot_take_the_name_of_a_function() {
+        let Some(built) = module(&[]) else {
+            return;
+        };
+        let lisp = Lisp::new();
+        lisp.value("(defun c-half (n) 'mine) (defmacro c-add (a b) ''mine)");
+        let failed = message(lisp.load(&built.path()));
+        assert!(failed.contains("would replace c-add, c-half"), "{failed}");
+        assert_eq!(lisp.value("(list (c-half 4) (c-add 1 2))"), "(mine mine)");
+        assert_eq!(lisp.value("(functionp 'c-huge)"), "nil");
+        // It had started: so it was closed.
+        assert_eq!(lisp.value("finalized-before-closing"), "0");
+    }
+
+    #[test]
+    fn an_unloaded_module_is_gone_and_can_be_loaded_again() {
+        let Some(built) = module(&[]) else {
+            return;
+        };
+        let lisp = Lisp::new();
+        let module = lisp.load(&built.path()).expect("the module loads");
+        let names = lisp.env.function_names();
+        lisp.value("(defun c-half (n) 'mine)");
+        lisp.value("(setq a (c-make-finalized 1) b (c-make-finalized 2) c (c-make-finalized 3))");
+        lisp.value("(setq b nil)");
+        lisp.unload(&module).expect("the module unloads");
+        assert!(!module.is_loaded());
+        // Its names are free, but for the one that has another function.
+        assert!(matches!(
+            lisp.run("(c-add 1 2)"),
+            Err(EvalError::UndefinedFunction(_))
+        ));
+        assert_eq!(lisp.value("(c-half 4)"), "mine");
+        let left = lisp.env.function_names();
+        assert!(
+            left.iter()
+                .all(|name| name == "c-half" || !name.starts_with("c-"))
+        );
+        // Every data was finalized once, the last made first, and then the
+        // module was closed.
+        assert_eq!(lisp.value("finalized-before-closing"), "231");
+        // A function that Lisp still has does not go where the library was,
+        // and to forget it finalizes nothing.
+        assert!(
+            lisp.failure("(funcall a)")
+                .contains("(finalized) was unloaded")
+        );
+        lisp.value("(setq a nil c nil)");
+        let again = message(lisp.unload(&module));
+        assert!(again.contains("unloaded already"), "{again}");
+        // Another copy of the same library, as after building it again.
+        lisp.value("(defalias 'mine 'c-half)");
+        let taken = message(lisp.load(&built.path()));
+        assert!(taken.contains("would replace c-half"), "{taken}");
+        let lisp = Lisp::new();
+        lisp.load(&built.path()).expect("the module loads again");
+        assert_eq!(lisp.env.function_names(), names);
+        assert_eq!(lisp.value("(list (c-add 1 2) (c-finalized))"), "(3 0)");
+    }
+
+    #[test]
+    fn a_module_takes_with_it_what_it_defined_in_lisp() {
+        let Some(built) = module(&["-DDEFINES_IN_LISP"]) else {
+            return;
+        };
+        let lisp = Lisp::new();
+        let names = || (lisp.env.function_names(), lisp.env.macro_names());
+        let before = names();
+        for _ in 0..2 {
+            let module = lisp.load(&built.path()).expect("the module loads");
+            assert_eq!(
+                lisp.value("(list (c-lisp 1) (c-inner 4) (c-plus 1 2) (c-try (car 1)))"),
+                "(2 8 3 nil)"
+            );
+            assert_eq!(lisp.value("(c-twice (setq c-option (1+ c-option)))"), "5");
+            lisp.unload(&module).expect("the module unloads");
+            assert_eq!(names(), before);
+            // The variables are the user's.
+            assert_eq!(lisp.value("(prog1 c-option (setq c-option 3))"), "5");
+        }
+        // As is a name that has another definition by then.
+        let module = lisp.load(&built.path()).expect("the module loads");
+        lisp.value("(defalias 'c-plus '+) (defalias 'mine 'c-plus)");
+        lisp.unload(&module).expect("the module unloads");
+        assert_eq!(lisp.value("(list (c-plus 1 2) (mine 3 4))"), "(3 7)");
+    }
+
+    #[test]
+    fn a_module_is_not_unloaded_while_it_runs() {
+        let Some(built) = module(&[]) else {
+            return;
+        };
+        let lisp = Lisp::new();
+        let module = Arc::new(lisp.load(&built.path()).expect("the module loads"));
+        // By a function that it called itself.
+        let unloading = {
+            let module = module.clone();
+            move |_: &[LispExp<Host>], env: Arc<Env<Host>>, host: &Host| {
+                module.unload(&env, host).map(|()| LispExp::t())
+            }
+        };
+        let env = &lisp.env;
+        env.set_function("unload".into(), LispExp::native(unloading, None));
+        let failed = lisp.failure("(c-call 'unload)");
+        assert!(
+            failed.contains("while one of its functions is running"),
+            "{failed}"
+        );
+        // While another thread is in it, where its end is waited for.
+        let (enter, entered) = std::sync::mpsc::channel();
+        let (leave, left) = std::sync::mpsc::channel::<()>();
+        let left = Mutex::new(left);
+        let stay = move |_: &[LispExp<Host>], _: Arc<Env<Host>>, _: &Host| {
+            enter.send(()).expect("the test waits for it");
+            let _ = left.lock().unwrap().recv();
+            Ok(LispExp::nil())
+        };
+        env.set_function("stay".into(), LispExp::native(stay, None));
+        lisp.value("(setq out (make-atom nil))");
+        lisp.value("(spawn (lambda () (c-call-anywhere 'stay) (reset out t)))");
+        entered.recv().expect("the thread gets there");
+        assert!(lisp.failure("(unload)").contains("is running"));
+        assert!(module.is_loaded());
+        assert_eq!(lisp.value("(c-add 1 2)"), "3");
+        leave.send(()).expect("the thread is still there");
+        let start = Instant::now();
+        while lisp.value("(deref out)") == "nil" && start.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(lisp.value("(unload)"), "t");
+        assert!(!module.is_loaded());
+    }
+
+    #[test]
+    fn a_module_is_unloaded_by_the_thread_that_loaded_it() {
+        let Some(built) = module(&[]) else {
+            return;
+        };
+        let lisp = Lisp::new();
+        let module = lisp.load(&built.path()).expect("the module loads");
+        let elsewhere = std::thread::scope(|threads| {
+            let unloading = threads.spawn(|| message(lisp.unload(&module)));
+            unloading.join().expect("the thread ends")
+        });
+        assert!(elsewhere.contains("only by the thread that loaded it"));
+        assert_eq!(lisp.value("(c-add 1 2)"), "3");
+        lisp.unload(&module).expect("the module unloads");
+    }
+
+    #[test]
+    fn a_module_that_fails_to_close_is_gone_but_its_library_stays() {
+        let Some(built) = module(&["-DFAILS_TO_CLOSE"]) else {
+            return;
+        };
+        let lisp = Lisp::new();
+        let module = lisp.load(&built.path()).expect("the module loads");
+        lisp.value("(setq a (c-make-finalized 1))");
+        // It tries to make a function, which nobody could free.
+        let failed = message(lisp.unload(&module));
+        assert!(failed.contains("cannot make a function"), "{failed}");
+        assert!(!module.is_loaded());
+        assert_eq!(lisp.value("(functionp 'c-add)"), "nil");
+        assert_eq!(call_directly(&built.path(), c"c_finalized"), 19);
+        // So it cannot come back as it was left.
+        let failed = message(lisp.load(&built.path()));
+        assert!(failed.contains("loaded already"), "{failed}");
+    }
+
+    #[test]
+    fn a_library_is_loaded_once_in_the_process() {
+        let Some(built) = module(&[]) else {
+            return;
+        };
+        let (one, other) = (Lisp::new(), Lisp::new());
+        let module = one.load(&built.path()).expect("the module loads");
+        let failed = message(other.load(&built.path()));
+        assert!(failed.contains("loaded already"), "{failed}");
+        assert_eq!(other.value("(functionp 'c-add)"), "nil");
+        assert_eq!(one.value("(c-add 1 2)"), "3");
+        one.unload(&module).expect("the module unloads");
+        other.load(&built.path()).expect("the module loads");
+        assert_eq!(other.value("(c-add 1 2)"), "3");
+    }
+
+    #[test]
+    fn a_module_that_the_host_is_linked_with_is_only_initialized() {
+        let Some(built) = module(&[]) else {
+            return;
+        };
+        let start = symbol(&built.path(), INIT_SYMBOL);
+        assert!(!start.is_null(), "it exports {INIT_SYMBOL:?}");
+        // SAFETY: the header declares what it exports with this type.
+        let start = unsafe { std::mem::transmute::<*mut c_void, Init>(start) };
+        let lisp = Lisp::new();
+        // SAFETY: `symbol` never closes the library.
+        let again = || unsafe { init(start, lisp.env.clone(), &lisp.host) };
+        again().expect("the module starts");
+        assert_eq!(lisp.value("(c-add 1 2)"), "3");
+        assert!(message(again()).contains("the module would replace c-add, "));
+        assert_eq!(lisp.value("(c-add 1 2)"), "3");
+    }
+
+    #[test]
+    fn lisp_loads_and_unloads_the_modules_of_the_hosts_directories() {
+        let Some(built) = module(&[]) else {
+            return;
+        };
+        let lisp = Lisp::new();
+        assert_eq!(lisp.value("(functionp 'module-load)"), "nil");
+        lisp.install(&[&built.directory.join("missing"), &built.directory]);
+        assert_eq!(lisp.value("(module-list)"), "nil");
+        assert_eq!(lisp.value("(module-unload \"c-module\")"), "nil");
+        assert_eq!(lisp.value("(module-load \"c-module\")"), "t");
+        assert_eq!(lisp.value("(module-load \"c-module\")"), "nil");
+        assert_eq!(lisp.value("(module-list)"), "(\"c-module\")");
+        // A function calls for its own end, and does not have it.
+        let failed = lisp.failure("(c-call 'module-unload \"c-module\")");
+        assert!(failed.contains("is running"), "{failed}");
+        assert_eq!(lisp.value("(module-list)"), "(\"c-module\")");
+        assert_eq!(lisp.value("(module-unload \"c-module\")"), "t");
+        assert_eq!(
+            lisp.value("(list (module-list) (functionp 'c-add))"),
+            "(nil nil)"
+        );
+        // Loaded inside a function, it is defined where the modules are.
+        assert_eq!(
+            lisp.value("(let ((n 40)) (module-load \"c-module\") (c-add n 2))"),
+            "42"
+        );
+        assert_eq!(lisp.value("(c-add 1 2)"), "3");
+        // No other thread, for the functions would be its own.
+        lisp.value("(spawn (lambda () (module-unload \"c-module\")))");
+        let log = || lisp.host.0.1.lock().unwrap().join("\n");
+        let start = Instant::now();
+        while log().is_empty() && start.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            log().contains("only by the thread of the host"),
+            "{}",
+            log()
+        );
+        lisp.value("(mapc 'module-unload (module-list))");
+        assert_eq!(lisp.value("(module-list)"), "nil");
+    }
+
+    #[test]
+    fn lisp_loads_nothing_from_elsewhere() {
+        let Some(built) = module(&[]) else {
+            return;
+        };
+        let lisp = Lisp::new();
+        lisp.install(&[&built.directory.join("inner")]);
+        let missing = lisp.failure("(module-load \"c-module\")");
+        assert!(
+            missing.contains("there is no c-module.") && missing.contains("inner"),
+            "{missing}"
+        );
+        std::fs::create_dir(built.directory.join("inner")).expect("a directory");
+        let absolute = built.directory.join("c-module");
+        let paths = [
+            "",
+            ".",
+            "..",
+            "../c-module",
+            "..\\c-module",
+            "c-module ",
+            "c.module",
+        ];
+        for path in paths.into_iter().map(Path::new).chain([&*absolute]) {
+            let refused = lisp.failure(&format!("(module-load {path:?})"));
+            assert!(
+                refused.contains("cannot be the name"),
+                "{path:?}: {refused}"
+            );
+        }
+        assert!(matches!(
+            lisp.run("(module-load 'c-module)"),
+            Err(EvalError::WrongArgumentType { .. })
+        ));
+        // A host that has no directory for it, and one that would find it where
+        // the program happens to run.
+        lisp.install(&[]);
+        let refused = lisp.failure("(module-load \"c-module\")");
+        assert!(
+            refused.contains("c-module is not allowed here"),
+            "{refused}"
+        );
+        lisp.install(&[&built.directory, Path::new("modules")]);
+        let refused = lisp.failure("(module-load \"c-module\")");
+        assert!(
+            refused.contains("modules is not an absolute path"),
+            "{refused}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_library_that_anybody_can_write_is_refused() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let Some(built) = module(&[]) else {
+            return;
+        };
+        let lisp = Lisp::new();
+        let outer = built.directory.join("outer");
+        let inner = outer.join("inner");
+        std::fs::create_dir_all(&inner).expect("the directories");
+        let link = inner.join("a-link.so");
+        symlink(built.path(), &link).expect("a link");
+        let allow = |place: &Path, mode| {
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(place, mode).expect("it is the test's");
+        };
+        let refused_for = |place: &Path| {
+            let refused = message(lisp.load(&link));
+            let name = place.file_name().expect("a name").display();
+            let why = format!("/{name} can be written by anybody");
+            assert!(refused.ends_with(&why), "{refused}");
+        };
+        let places = [&built.path(), &built.directory, &outer, &inner];
+        for place in places {
+            allow(place, 0o755);
+        }
+        for place in places {
+            allow(place, 0o777);
+            refused_for(place);
+            allow(place, 0o755);
+        }
+        // As /tmp: nobody can put another directory in the place of `inner`,
+        // but in `inner` itself anybody could have put the library.
+        allow(&inner, 0o1777);
+        refused_for(&inner);
+        allow(&inner, 0o755);
+        allow(&outer, 0o1777);
+        lisp.load(&link).expect("the module loads");
+    }
+
+    #[test]
+    fn the_functions_for_modules_are_documented_as_the_base_ones_are() {
+        let lisp = Lisp::new();
+        let base = lisp.env.function_names();
+        lisp.install(&[]);
+        let mut names = lisp.env.function_names();
+        names.retain(|name| !base.contains(name));
+        assert_eq!(names, ["module-list", "module-load", "module-unload"]);
+        for (name, arguments) in names.iter().zip([0, 1, 1]) {
+            let doc = lisp.value(&format!("(function-doc '{name})"));
+            assert!(doc.starts_with(&format!("\"({name}")), "{doc}");
+            let documented = lisp.value(&format!("(length (function-arglist '{name}))"));
+            assert_eq!(documented, arguments.to_string(), "{name}");
+            for wrong in (0..3).filter(|&count| count != arguments) {
+                let called = lisp.run(&format!("({name}{})", " nil".repeat(wrong)));
+                assert!(
+                    matches!(called, Err(EvalError::WrongNumberOfArguments { .. })),
+                    "{name} with {wrong}"
+                );
+            }
+        }
     }
 }

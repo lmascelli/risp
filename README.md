@@ -27,8 +27,7 @@ callbacks, and fuel metering with `FuelMeter`.
 ## From C
 
 A module is a shared library whose functions become Lisp functions. It is
-built with `include/risp_module.h` alone, which also documents the interface:
-there is no library to link against.
+built with `include/risp_module.h` alone: there is no library to link against.
 
 ```c
 #include "risp_module.h"
@@ -47,8 +46,31 @@ RISP_MODULE(env)
 }
 ```
 
-The host opens the library, and gives the `risp_module_init` it exports to
-`risp::module::init`.
+```
+cc -shared -fPIC -I include my-add.c -o my-add.so
+```
+
+Lisp can load modules only if the host says so, and from the directories that
+it names:
+
+```rust
+// SAFETY: only the installer of this program writes in that directory.
+unsafe { risp::module::install(&env, |_, _| vec!["/usr/lib/this-host/modules".into()]) };
+```
+
+```lisp
+(module-load "my-add")    ; => t
+(my-add 40 2)             ; => 42
+(module-unload "my-add")  ; => t
+```
+
+`module-unload` frees what the module had and closes its library, which can
+then be compiled again and loaded without leaving the program.
+`risp::module::Module` does the same from Rust.
+
+`man/risp-modules.txt` is the manual, with more examples. It says what Risp
+guards against, and what it cannot: a module is native code, with the rights
+of the program that loads it.
 
 ## Limits today
 
@@ -75,8 +97,10 @@ The host opens the library, and gives the `risp_module_init` it exports to
 - `man/risp-base-index.txt`: every base function, macro and special form,
   and the behavior that differs from Emacs Lisp. The same text is
   `risp::BASE_FUNCTION_INDEX`.
-- `include/risp_module.h`: the interface for modules in C. The same text is
-  `risp::module::HEADER`.
+- `man/risp-modules.txt`: how to write a module in C, with examples, and how
+  to load and unload it. The same text is `risp::module::MANUAL`.
+- `include/risp_module.h`: the interface for modules in C, function by
+  function. The same text is `risp::module::HEADER`.
 - `doc/architettura-interprete.typ` (Italian): how the interpreter works.
   Some sections still describe older code; RISP-22 in `doc/todo.txt` lists
   them.
@@ -93,12 +117,11 @@ cargo test
 The performance suites are ignored by default; `PERFORMANCE.md` gives the
 commands.
 
-The tests of modules build one with the C compiler, `$CC` or else `cc`
-(`clang` on Windows). Without one they are skipped, except in CI.
+The tests of modules, and of the examples in their manual, use the C compiler:
+`$CC`, or else `cc` (`clang` on Windows). Without one they are skipped, except
+in CI.
 
-`include/risp_module.h` is written from the table in `src/module.rs`, and a
-test fails when the two differ. To write it again after changing the table:
-
-```
-RISP_WRITE_HEADER=1 cargo test header
-```
+`build.rs` writes `risp_module.h` from the table in `src/module/table.rs` and
+the text in `src/module/risp_module.h.in`. When risp itself is built, and not
+a program that uses it, this updates the copy in `include/` too: after a
+change, commit it with the rest.

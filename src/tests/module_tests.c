@@ -157,34 +157,108 @@ static risp_value make_counter(ARGUMENTS)
                               counted, free, 0);
 }
 
+/* The digits of the data that were finalized, in the order they were. */
 static int finalized;
+
+static int digits[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
 
 static void finalize(void *data)
 {
-    finalized += *(int *)data;
+    finalized = finalized * 10 + *(int *)data;
 }
 
 static risp_value make_finalized(ARGUMENTS)
 {
-    static int one = 1;
-    return risp_make_function(env, 0, 0, nothing, NULL, &one, finalize, 0);
+    int64_t digit = risp_get_integer(env, arguments[0]);
+    return risp_make_function(env, 0, 0, nothing, "(finalized): Nothing.",
+                              &digits[digit], finalize, 0);
 }
 
 static risp_value make_refused(ARGUMENTS)
 {
-    static int hundred = 100;
-    return risp_make_function(env, 0, 0, NULL, NULL, &hundred, finalize, 0);
+    int64_t digit = risp_get_integer(env, arguments[0]);
+    return risp_make_function(env, 0, 0, NULL, NULL, &digits[digit], finalize,
+                              0);
 }
 
-static risp_value count_finalized(ARGUMENTS)
+static risp_value what_was_finalized(ARGUMENTS)
 {
     return risp_make_integer(env, finalized);
+}
+
+/* For the tests to ask when the module is gone. */
+RISP_EXPORT int c_finalized(void)
+{
+    return finalized;
+}
+
+static risp_env *kept_env;
+
+/* Keeps the risp_env, which the header says not to. */
+static risp_value keep_env(ARGUMENTS)
+{
+    kept_env = env;
+    return NULL;
+}
+
+static risp_value use_kept_env(ARGUMENTS)
+{
+    return risp_text(kept_env, "of the call that is running");
+}
+
+/* Whether risp does nothing for C that runs in none of its calls. */
+RISP_EXPORT int c_is_refused(void)
+{
+    return risp_exit_pending(kept_env) && !risp_text(kept_env, "a text");
+}
+
+static void finalize_with_risp(void *data)
+{
+    *(int *)data = c_is_refused();
+}
+
+static int refused_in_finalizer;
+
+static risp_value make_finalized_with_risp(ARGUMENTS)
+{
+    return risp_make_function(env, 0, 0, nothing, NULL, &refused_in_finalizer,
+                              finalize_with_risp, 0);
+}
+
+static risp_value was_refused_in_finalizer(ARGUMENTS)
+{
+    return risp_make_integer(env, refused_in_finalizer);
+}
+
+/* Tells Lisp what it finds done when it runs. */
+RISP_MODULE_CLOSE(env)
+{
+    risp_value set[2];
+    set[0] = risp_intern(env, "finalized-before-closing");
+    set[1] = risp_make_integer(env, finalized);
+    risp_call(env, "set", 2, set);
+#ifdef FAILS_TO_CLOSE
+    risp_make_function(env, 0, 0, nothing, NULL, &digits[9], finalize, 0);
+#endif
 }
 
 RISP_MODULE(env)
 {
 #ifdef FAILS_TO_LOAD
+    risp_defalias(env, "c-early",
+                  risp_make_function(env, 0, 0, nothing, NULL, &digits[7],
+                                     finalize, 0));
     risp_error(env, "no dictionary");
+#endif
+#ifdef DEFINES_IN_LISP
+    risp_value text = risp_text(
+        env, "(progn (defmacro c-twice (form) (list 'progn form form))"
+             "       (defun c-lisp (n) (c-add n 1))"
+             "       (defalias 'c-inner (let ((by 2)) (lambda (n) (* by n))))"
+             "       (defalias 'c-plus 'c-add)"
+             "       (defalias 'c-try 'ignore-errors)"
+             "       (defvar c-option 3))");
+    risp_call(env, "eval-string", 1, &text);
 #endif
     risp_define(env, "c-add", 2, 2, add, "(c-add A B): Return A plus B.");
     risp_define(env, "c-half", 1, 1, half, "(c-half N): Return half of N.");
@@ -209,10 +283,19 @@ RISP_MODULE(env)
     risp_define(env, "c-compute", 0, 0, compute, NULL);
     risp_define(env, "c-pay", 1, 1, pay, NULL);
     risp_define(env, "c-make-counter", 0, 0, make_counter, NULL);
-    risp_define(env, "c-make-finalized", 0, 0, make_finalized, NULL);
-    risp_define(env, "c-make-refused", 0, 0, make_refused, NULL);
-    risp_define(env, "c-count-finalized", 0, 0, count_finalized, NULL);
+    risp_define(env, "c-make-finalized", 1, 1, make_finalized, NULL);
+    risp_define(env, "c-make-refused", 1, 1, make_refused, NULL);
+    risp_define(env, "c-finalized", 0, 0, what_was_finalized, NULL);
+    risp_define(env, "c-keep-env", 0, 0, keep_env, NULL);
+    risp_define(env, "c-use-kept-env", 0, 0, use_kept_env, NULL);
+    risp_define(env, "c-make-finalized-with-risp", 0, 0,
+                make_finalized_with_risp, NULL);
+    risp_define(env, "c-was-refused-in-finalizer", 0, 0,
+                was_refused_in_finalizer, NULL);
     risp_defalias(env, "c-add-anywhere",
                   risp_make_function(env, 2, 2, add, NULL, NULL, NULL,
+                                     RISP_ANY_THREAD));
+    risp_defalias(env, "c-call-anywhere",
+                  risp_make_function(env, 1, RISP_MANY, call, NULL, NULL, NULL,
                                      RISP_ANY_THREAD));
 }

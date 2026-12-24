@@ -3,3 +3,4 @@
 *.lisp text eol=lf
 man/*.txt text eol=lf
 include/*.h text eol=lf
+*.h.in text eol=lf

@@ -11,6 +11,7 @@ mod tests {
 
 mod backtrace_tests;
 mod base_env_tests;
+mod c_compiler;
 mod cons_drop_tests;
 mod container_drop_tests;
 mod documentation_tests;
@@ -32,6 +33,7 @@ mod lexer_tests;
 mod lexical_context;
 mod lisp_core_compliance_tests;
 mod macro_cache_tests;
+mod module_manual_tests;
 mod module_tests;
 mod nonlocal_exit_tests;
 mod parser_tests;

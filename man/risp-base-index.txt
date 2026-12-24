@@ -5,7 +5,8 @@ DESCRIPTION
     Every function and macro installed by setup_base_env, grouped by what it
     is for, with a few words on each. This page is a map of the base
     interpreter.
-    Applications may install additional functions of their own.
+    Applications may install additional functions of their own, and allow
+    modules of functions written in C, which the risp-modules page is about.
 
     A plain function evaluates its arguments before it is called. A special
     form controls their evaluation itself, and a macro rewrites them into

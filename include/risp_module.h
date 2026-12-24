@@ -1,7 +1,7 @@
 /*
  * risp_module.h - for modules of risp written in C or C++.
  *
- * Written from src/module.rs by the tests of risp: do not edit it.
+ * Written by build.rs from the sources of risp: do not edit it.
  *
  * A module is a shared library whose functions become Lisp functions. This
  * file is all that it needs of risp. There is no library to link against:
@@ -24,13 +24,14 @@
  *     }
  *
  * `cc -shared -fPIC` builds it on Linux and macOS, and `cl /LD` on Windows.
+ * The manual page risp-modules has longer examples, and tells how a module is
+ * loaded.
  *
  * VALUES
  *   A risp_value stands for a Lisp value in the call that gave it, and is an
  *   error in any other. NULL stands for nil. To keep a value from one call to
  *   the next, leave it to Lisp: `put' hangs it on a symbol, and `get' gives it
- *   back. The risp_env ends with its call too, and risp cannot tell when it is
- *   used after that.
+ *   back. The risp_env is for the call too: do not keep it.
  *
  * ERRORS
  *   A function that fails leaves an exit pending: an error, a throw, or the
@@ -53,7 +54,16 @@
  * THREADS
  *   A function runs only on the thread that loaded it, unless it was made
  *   with RISP_ANY_THREAD: then any thread may call it, and several at once.
- *   A thread that the module starts cannot call risp.
+ *   A thread that the module starts cannot call risp: there every function
+ *   here does as when an exit is pending.
+ *
+ * UNLOADING
+ *   Risp can unload a module when none of its functions is running. It takes
+ *   their names away, frees their data with the finalizers, and calls
+ *   RISP_MODULE_CLOSE, if the module has it. Then the library is closed, and
+ *   its code and its variables are gone. What would still use them has to be
+ *   stopped by RISP_MODULE_CLOSE: a thread that the module started, or a
+ *   function that it gave to another library.
  */
 #ifndef RISP_MODULE_H
 #define RISP_MODULE_H
@@ -198,9 +208,9 @@ static inline int risp_is_true(risp_env *env, risp_value value)
  * "(name ARG &optional OTHER): What it does.": the names of its arguments
  * are read there. FLAGS is 0 or RISP_ANY_THREAD.
  *
- * FINALIZER, unless it is NULL, is called once with DATA, when nothing
- * can call the function any more, or at once if this fails. It may run on
- * any thread, and cannot call risp.
+ * FINALIZER, unless it is NULL, is called once with DATA: when nothing
+ * can call the function any more, when the module is unloaded, or at once
+ * if this fails. It may run on any thread, and cannot call risp.
  */
 static inline risp_value risp_make_function(risp_env *env, size_t min,
                                             size_t max, risp_function function,
@@ -280,13 +290,18 @@ static inline void risp_define(risp_env *env, const char *name, size_t min,
                                                 NULL, NULL, 0));
 }
 
-/* What a module exports, for risp to call. */
+/* What a module exports, for risp to call: the second only if it wants. */
 RISP_EXPORT size_t risp_module_init(risp_env *env);
+RISP_EXPORT void risp_module_close(risp_env *env);
 
 /*
  * RISP_MODULE(env) { ... } is the function that runs when risp loads the
  * module, to define its Lisp functions. In a risp older than this header it
  * does not run, and loading the module is an error.
+ *
+ * When it leaves an exit pending the module is not loaded: risp takes back the
+ * functions, runs their finalizers and closes the library. The rest of what it
+ * did it has to undo itself, for RISP_MODULE_CLOSE is not called.
  */
 #define RISP_MODULE(env)                                                      \
     static void risp_module_load(risp_env *env);                              \
@@ -297,6 +312,17 @@ RISP_EXPORT size_t risp_module_init(risp_env *env);
         return sizeof(risp_api);                                              \
     }                                                                         \
     static void risp_module_load(risp_env *env)
+
+/*
+ * RISP_MODULE_CLOSE(env) { ... }, which a module can do without, is the last
+ * of its functions to run when risp unloads it. No other can be called any
+ * more, nor made, and the finalizers have run. It can call Lisp.
+ *
+ * When it leaves an exit pending, that is the error of the unloading, and the
+ * library stays in memory: for what the module could not stop.
+ */
+#define RISP_MODULE_CLOSE(env)                                                \
+    RISP_EXPORT void risp_module_close(risp_env *env)
 
 #ifdef __cplusplus
 }

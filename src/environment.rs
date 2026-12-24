@@ -241,6 +241,24 @@ impl<T: LispContext> Table<T> {
         into.extend(entries.names().map(|name| name.to_string()));
     }
 
+    /// Move out the bindings that `chosen` picks, for the caller to drop: here
+    /// the lock is held.
+    fn extract(&self, chosen: impl Fn(&Name, &LispExp<T>) -> bool) -> Vec<(Name, LispExp<T>)> {
+        let mut entries = self
+            .entries
+            .write()
+            .expect("Failed to acquire write lock on env");
+        match &mut *entries {
+            Entries::Few(list) => list
+                .extract_if(.., |(name, value)| chosen(name, value))
+                .collect(),
+            Entries::Many(map) => map
+                .extract_if(|_, (name, value)| chosen(name, value))
+                .map(|(_, binding)| binding)
+                .collect(),
+        }
+    }
+
     /// Move the values out, leaving the table empty.
     fn take_values(&mut self) -> Values<T> {
         let entries = self
@@ -578,6 +596,50 @@ impl<T: LispContext> Env<T> {
     /// Bind a function to a symbol's name in this scope.
     pub(crate) fn bind_function(&self, name: Name, val: LispExp<T>) {
         self.bind(Namespace::Functions, name, val);
+    }
+
+    /// Move all that this scope binds into `target`, a scope around it, and
+    /// return its functions and macros.
+    ///
+    /// # Errors
+    ///
+    /// Returns the names, sorted, that are already a function or a macro for
+    /// `target`. Nothing is bound there then, and this scope is empty anyway.
+    pub(crate) fn publish(&self, target: &Env<T>) -> Result<Vec<(Name, LispExp<T>)>, Vec<String>> {
+        let [functions, macros, variables] = [
+            Namespace::Functions,
+            Namespace::Macros,
+            Namespace::Variables,
+        ]
+        .map(|namespace| (namespace, self.table(namespace).extract(|_, _| true)));
+        let defined: Vec<_> = [&functions.1[..], &macros.1[..]].concat();
+        let taken =
+            |name: &Name| target.function(name).is_some() || target.macro_binding(name).is_some();
+        let mut names: Vec<_> = defined
+            .iter()
+            .filter(|(name, _)| taken(name))
+            .map(|(name, _)| name.to_string())
+            .collect();
+        if !names.is_empty() {
+            names.sort();
+            return Err(names);
+        }
+        for (namespace, bindings) in [functions, macros, variables] {
+            for (name, value) in bindings {
+                target.bind(namespace, name, value);
+            }
+        }
+        Ok(defined)
+    }
+
+    /// Unbind the functions and macros of this scope that `chosen` picks, and
+    /// return their definitions, for the caller to drop.
+    pub(crate) fn withdraw(&self, chosen: impl Fn(&Name, &LispExp<T>) -> bool) -> Vec<LispExp<T>> {
+        [&self.functions, &self.macros]
+            .into_iter()
+            .flat_map(|table| table.extract(&chosen))
+            .map(|(_, definition)| definition)
+            .collect()
     }
 
     /// Return visible variable names, sorted and deduplicated across parent scopes.

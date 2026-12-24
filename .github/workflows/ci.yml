@@ -40,6 +40,11 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo check --locked
 
+      # La compilazione riscrive include/risp_module.h da src/module: se qui
+      # cambia, il commit ha dimenticato la copia.
+      - name: Copia dell'intestazione dei moduli
+        run: git diff --exit-code -- include
+
       # Test unitari, di integrazione e doctest; debug per asserzioni e
       # overflow, release per il codice che gira nell'editor.
       - name: Test (debug)
@@ -108,7 +113,7 @@ jobs:
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
 
       - name: Test
-        run: cargo test --locked --lib -- module_tests header_tests
+        run: cargo test --locked --lib -- module header_tests
 
       # I test usano clang: con MSVC, l'altro compilatore di Windows,
       # l'intestazione deve compilare senza avvisi. 4100 sono i parametri

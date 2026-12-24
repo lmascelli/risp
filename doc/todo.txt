@@ -199,6 +199,7 @@ RISP-32 [P3; PARZIALE] Ottimizzazioni soltanto dopo misure stabili
 RISP-33 [P2; RISOLTO] Contenere la crescita dell’interner dei simboli
 RISP-34 [P2; RISOLTO] API 0.2.0: ambienti chiusi, chiusure costruite, valori non esaustivi
 RISP-35 [P2; RISOLTO] I nomi di Emacs nelle primitive di base
+RISP-36 [P2; RISOLTO] Caricare e scollegare i moduli in C
 
 SCHEDE DETTAGLIATE
 ==============================================================================
@@ -2228,6 +2229,75 @@ Aggiungi a risp le funzioni pure di Emacs che mancano, con gli argomenti e
 i valori di Emacs 29, in moduli accanto a quelli che estendono; aggiorna
 indice e manuale; poi togli da rsedit i doppioni e aggiungi le funzioni
 dell'editor (buffer, file, tempo, regex).
+
+
+RISP-36 - Caricare e scollegare i moduli in C
+------------------------------------------------------------------------------
+Stato: RISOLTO | Priorita: P2 | Impatto: medio
+Riferimenti precedenti: 25e8bf5, i moduli in C: l'host apriva la libreria da
+se e non poteva chiuderla
+Dipendenze: nessuna; rsedit deve ancora chiamare module::install
+
+Dove
+build.rs (nuovo); src/module.rs, diviso in src/module/: table.rs, mod.rs,
+loader.rs, loaded.rs, library.rs, risp_module.h.in; src/environment.rs:
+publish, withdraw; include/risp_module.h; man/risp-modules.txt (nuovo);
+src/tests/module_tests.rs e .c, module_manual_tests.rs, header_tests.rs,
+c_compiler.rs; doc/architettura-interprete.typ, <moduli-c>
+
+Problema ed evidenza
+Ogni host doveva scrivere da se dlopen, dlsym e i loro controlli, e la
+libreria restava aperta per tutta la vita del processo: per provare una
+modifica si riavviava. Un modulo che falliva a meta lasciava definite le
+funzioni gia fatte, e poteva ridefinire quelle di risp senza dirlo. Una
+risp_env usata dopo la sua chiamata, o da un altro thread, corrompeva la
+memoria. L'intestazione si riscriveva a mano, con un test e una variabile
+d'ambiente. Chi scrive moduli aveva solo i commenti dell'intestazione.
+
+Direzione proposta
+Il caricatore in risp, ma nessuna funzione Lisp per caricare finche l'host
+non chiama module::install e dice in quali cartelle. Caricamento che riesce
+tutto o non lascia nulla. Scollegamento rifiutato, non atteso, mentre una
+funzione e in corso; poi nomi, finalizzatori, RISP_MODULE_CLOSE, libreria.
+L'intestazione da build.rs, in OUT_DIR. Un manuale con esempi interi,
+compilati ed eseguiti dai test. Ragioni e alternative scartate nel manuale
+di architettura.
+
+Criteri di completamento
+Un modulo si carica, si scollega, si ricompila e si ricarica nello stesso
+processo; ogni rifiuto ha un test che ne controlla il messaggio; gli esempi
+del manuale danno i valori scritti; nessun errore di Valgrind; la CI passa
+su Linux, macOS e Windows.
+
+Esito
+stato: risolto
+commit applicato: 8a008cf, ramo claude/gallant-cray-cdk2lp
+cambiamenti (24/12/2026): module::install (module-load, module-unload,
+  module-list), Module::load, unload e is_loaded, module::MANUAL. init resta
+  per i moduli collegati all'host, ma ora rifiuta un nome gia definito.
+  RISP_MODULE_CLOSE nell'intestazione; la tabella non cambia, quindi un
+  modulo gia compilato si carica com'e. Si rifiutano una cartella relativa
+  e, su Unix, una libreria che chiunque puo sostituire.
+verifiche eseguite (24/12/2026): i passi Linux della CI con Rust 1.99.0, e
+  cargo test con 1.97.0: 738 passati, 0 falliti, 5 ignorati, doctest 5 e 2
+  (prima 720, 4 e 2); clippy 73 avvisi, gli stessi di 0adbb6e; cargo check
+  --tests per Windows (msvc e gnu) e macOS; i 33 test dei moduli e
+  dell'intestazione per Windows, compilati con MinGW, sotto Wine;
+  intestazione con gcc e clang in C99 e C++11, -Wall -Wextra -Wpedantic
+  -Werror; Valgrind sui test dei moduli, sugli esempi del manuale e su 120
+  scollegamenti mentre altri tre thread chiamano e liberano: 0 errori; 6000
+  scollegamenti cosi senza Valgrind. rsedit 8a2c4c9 con questo risp: 4684
+  test del core passati e uno fallito,
+  c_g_stops_a_keyboard_macro_and_says_so, che fallisce a volte anche con
+  0adbb6e (105 volte su 500).
+  Da fare: la CI su macOS e Windows, che non e ancora girata.
+parti rinviate: i permessi delle librerie su Windows; riferimenti a valori
+  che durano piu di una chiamata; chiamate a Lisp da un thread del modulo.
+
+PROMPT BREVE (NON PIU DA ESEGUIRE)
+Dai a risp base la capacita di caricare e scollegare moduli in C, solo se
+l'host lo permette e solo dalle sue cartelle; genera l'intestazione in
+build.rs; scrivi man/risp-modules.txt con esempi provati dai test.
 
 
 APPENDICE A - MIGRAZIONE DI TUTTI GLI ID DEL VECCHIO RAPPORTO

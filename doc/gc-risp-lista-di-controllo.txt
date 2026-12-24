@@ -264,9 +264,11 @@ delicato.
 [ ] Gli ambienti restituiti dall'host (setup_base_env, bootstrap_vm)
     restano utilizzabili dopo una raccolta.
 [ ] Un modulo in C gia compilato gira senza ricompilarlo: la tabella di
-    src/module.rs resta uguale, e C tiene numeri, non puntatori a
+    src/module/table.rs resta uguale, e C tiene numeri, non puntatori a
     oggetti. I valori dati a C sono radici finche la sua chiamata non
-    finisce. Passano module_tests e header_tests.
+    finisce. I dati di una funzione di C si liberano una volta sola: da
+    chi la raccoglie, o quando il modulo e scollegato. Passano
+    module_tests, module_manual_tests e header_tests.
 
 
 9. MEMORIA, DROP E CICLI

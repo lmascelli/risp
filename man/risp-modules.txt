@@ -1,0 +1,587 @@
+NAME
+    risp-modules - functions of Risp written in C
+
+SYNOPSIS
+    (module-load NAME)
+    (module-unload NAME)
+    (module-list)
+
+DESCRIPTION
+    A module is a shared library whose functions become Lisp functions. It is
+    for what Lisp cannot do, such as using a library of the system, and for
+    what it would do too slowly.
+
+    A module is written in C, and needs one file of Risp, risp_module.h.
+    There is nothing of Risp to link with. The file says what each of its
+    functions does; this page shows how to use them, with examples that can
+    be compiled as they are.
+
+    Once loaded, a module is a part of the program. A mistake in Lisp is an
+    error to read; a mistake in C can end the program, or spoil its memory.
+    SAFETY says what Risp guards against and what it cannot.
+
+A FIRST MODULE
+    RISP_MODULE is what runs when the module is loaded, to define its
+    functions:
+
+        /* my-add.c */
+        #include "risp_module.h"
+
+        static risp_value add(risp_env *env, size_t count,
+                              const risp_value *arguments, void *data)
+        {
+            int64_t a = risp_get_integer(env, arguments[0]);
+            int64_t b = risp_get_integer(env, arguments[1]);
+            return risp_make_integer(env, a + b);
+        }
+
+        RISP_MODULE(env)
+        {
+            risp_define(env, "my-add", 2, 2, add,
+                        "(my-add A B): Return A plus B.");
+        }
+
+    A function for Lisp always has these four parameters. There are COUNT
+    values in ARGUMENTS, and risp_define says how many there can be: here
+    from 2 to 2, so add need not look at COUNT. DATA is for the functions
+    that keep something, below.
+
+    The last argument of risp_define is the documentation. It begins with a
+    call of the function, where function-arglist reads its arguments.
+
+    When it is compiled, Lisp loads it by its name:
+
+        (module-load "my-add")    => t
+        (my-add 40 2)             => 42
+        (mapcar (lambda (n) (my-add n 1)) '(1 2 3))
+                                  => (2 3 4)
+        (function-doc 'my-add)    => "(my-add A B): Return A plus B."
+
+COMPILING
+    The library has the name of the module and the extension of the system.
+    INCLUDE is the directory where risp_module.h is.
+
+    On Linux:
+
+        cc -shared -fPIC -O2 -Wall -I INCLUDE my-add.c -o my-add.so
+
+    On macOS:
+
+        cc -shared -fPIC -O2 -Wall -I INCLUDE my-add.c -o my-add.dylib
+
+    On Windows, with Clang or with the compiler of Visual Studio:
+
+        clang -shared -O2 -Wall -I INCLUDE my-add.c -o my-add.dll
+        cl /LD /O2 /W3 /I INCLUDE my-add.c
+
+    A library that the module uses is added at the end, as in -lz.
+
+    risp_module.h can be included in C++ too. There an exception has to be
+    caught before the function returns to Risp.
+
+LOADING
+    module-load takes the name of a module, and never a path. The program
+    says in which directories modules can be, and a program that does not
+    want them does not have the function:
+
+        (fboundp 'module-load)    => t
+
+    It returns t, or nil when the module is loaded already. It is an error,
+    and nothing of the module is left, when:
+
+    - there is no library with that name, or it is no module;
+    - on Unix, every user of the system can write the library, or its
+      directory;
+    - the module defines a function or a macro that exists already: begin
+      all its names with its own;
+    - it was compiled with the risp_module.h of a newer version of Risp. That
+      of an older one is good;
+    - RISP_MODULE leaves an error pending.
+
+    module-list returns the names of the modules that are loaded, the last
+    one first. Modules are loaded and unloaded by the main thread of the
+    interpreter, and not by one that spawn started.
+
+VALUES
+    A risp_value is a Lisp value, of any type. NULL is nil, and a function
+    that has nothing to say returns NULL. These turn a value into one of C,
+    or signal an error when it is of another type:
+
+        risp_get_integer          an int64_t; a fraction is an error
+        risp_get_float            a double
+        risp_get_string           a const char *, and its length in bytes
+        risp_is_true              an int: 0 for nil, 1 for anything else
+
+    And these make a value:
+
+        risp_make_integer         an integer, up to 2^53
+        risp_make_float           a number
+        risp_text                 a string, from a text that ends with a NUL
+        risp_make_string          a string, from a text and its length
+        risp_intern               a symbol; that of "t" is t
+
+    A risp_value is good until the C function returns, and so is the text
+    that risp_get_string gives. They are not to be freed, nor to be kept for
+    another call: there the value is an error, and the text is memory that
+    is gone. KEEPING A VALUE says what to do instead.
+
+STRINGS
+    A string is UTF-8, and may have a NUL inside. risp_get_string stores its
+    length, in bytes. The text is for reading only: a module that changes it
+    does so in memory of its own, which it frees.
+
+        /* my-hex.c */
+        #include "risp_module.h"
+        #include <stdlib.h>
+
+        static risp_value to_hex(risp_env *env, size_t count,
+                                 const risp_value *arguments, void *data)
+        {
+            static const char digits[] = "0123456789abcdef";
+            size_t length;
+            const char *text = risp_get_string(env, arguments[0], &length);
+            if (text == NULL)
+                return NULL;
+            char *hex = malloc(2 * length + 1);
+            if (hex == NULL)
+                return risp_error(env, "my-hex: out of memory");
+            for (size_t i = 0; i < length; i++) {
+                unsigned char byte = (unsigned char)text[i];
+                hex[2 * i] = digits[byte / 16];
+                hex[2 * i + 1] = digits[byte % 16];
+            }
+            risp_value result = risp_make_string(env, hex, 2 * length);
+            free(hex);
+            return result;
+        }
+
+        static risp_value from_hex(risp_env *env, size_t count,
+                                   const risp_value *arguments, void *data)
+        {
+            const char *text = risp_get_string(env, arguments[0], NULL);
+            char *end;
+            if (text == NULL)
+                return NULL;
+            long long number = strtoll(text, &end, 16);
+            if (end == text || *end != '\0')
+                return risp_error(env, "not a hexadecimal number");
+            return risp_make_integer(env, number);
+        }
+
+        RISP_MODULE(env)
+        {
+            risp_define(env, "my-hex", 1, 1, to_hex,
+                        "(my-hex STRING): The bytes of STRING, in base 16.");
+            risp_define(env, "my-hex-number", 1, 1, from_hex,
+                        "(my-hex-number STRING): Read a number in base 16.");
+        }
+
+    With NULL for the length, as in from_hex, a string with a NUL inside is
+    an error, and what C reads up to the NUL is the whole of it.
+
+        (module-load "my-hex")    => t
+        (my-hex "Però")           => "506572c3b2"
+        (my-hex-number "ff")      => 255
+
+ERRORS
+    A function that fails, such as risp_get_integer when it is given a
+    string, does not end the C function that called it. The error is
+    pending: from there on all the functions of Risp do nothing and return
+    NULL or 0, and when the C function returns the error goes on in Lisp,
+    whatever was returned. A throw and the interruption of the user do the
+    same.
+
+    So a module needs no check after every call. It needs one before using a
+    pointer, as text above; before what only makes sense if all went well,
+    such as writing a file; and in a loop, which would go on for nothing.
+    risp_exit_pending tells whether an error is pending.
+
+    risp_error leaves one pending, and returns NULL so that it can be the
+    value of return. Lisp sees the condition error:
+
+        (condition-case why
+            (my-hex-number "xyz")
+          (error (cadr why)))     => "not a hexadecimal number"
+        (condition-case why
+            (my-hex-number 255)
+          (wrong-type-argument (cdr why)))
+                                  => ("String" 255)
+
+    To signal another condition, call signal as Lisp does, with risp_call.
+
+LISTS AND CALLS TO LISP
+    Whatever has no function in risp_module.h is a call to Lisp. risp_call
+    takes the name of a function; risp_funcall takes the function itself, as
+    one that was an argument.
+
+        /* my-list.c */
+        #include "risp_module.h"
+
+        static risp_value range(risp_env *env, size_t count,
+                                const risp_value *arguments, void *data)
+        {
+            int64_t from = risp_get_integer(env, arguments[0]);
+            int64_t to = risp_get_integer(env, arguments[1]);
+            risp_value list = NULL;
+            while (to > from && !risp_exit_pending(env)) {
+                risp_value pair[2];
+                pair[0] = risp_make_integer(env, --to);
+                pair[1] = list;
+                list = risp_call(env, "cons", 2, pair);
+            }
+            return list;
+        }
+
+        static risp_value sum(risp_env *env, size_t count,
+                              const risp_value *arguments, void *data)
+        {
+            risp_value list = arguments[1];
+            double total = 0;
+            while (risp_is_true(env, list)) {
+                risp_value item = risp_call(env, "car", 1, &list);
+                risp_value number = risp_funcall(env, arguments[0], 1, &item);
+                total += risp_get_float(env, number);
+                list = risp_call(env, "cdr", 1, &list);
+            }
+            return risp_make_float(env, total);
+        }
+
+        RISP_MODULE(env)
+        {
+            risp_define(env, "my-range", 2, 2, range,
+                        "(my-range FROM TO): The integers FROM to TO - 1.");
+            risp_define(env, "my-sum", 2, 2, sum,
+                        "(my-sum FUNCTION LIST): Add what FUNCTION returns.");
+        }
+
+    The loop of sum needs no other check: when an error is pending,
+    risp_is_true returns 0.
+
+        (module-load "my-list")   => t
+        (my-range 1 5)            => (1 2 3 4)
+        (my-sum (lambda (n) (* n n)) (my-range 1 5))
+                                  => 30
+        (catch 'big
+          (my-sum (lambda (n) (if (> n 2) (throw 'big n) n)) '(1 2 3)))
+                                  => 3
+
+    What Risp gives lasts until the C function returns, so a loop that makes
+    millions of values holds them all until then.
+
+KEEPING A VALUE
+    A risp_value is good for one call only. A module that wants a Lisp value
+    later, such as a function to call back, leaves it to Lisp: put makes it a
+    property of a symbol, and get finds it again.
+
+        /* my-callback.c */
+        #include "risp_module.h"
+
+        static void keep(risp_env *env, risp_value function)
+        {
+            risp_value property[3];
+            property[0] = risp_intern(env, "my-callback");
+            property[1] = risp_intern(env, "function");
+            property[2] = function;
+            risp_call(env, "put", 3, property);
+        }
+
+        static risp_value set(risp_env *env, size_t count,
+                              const risp_value *arguments, void *data)
+        {
+            keep(env, arguments[0]);
+            return NULL;
+        }
+
+        static risp_value run(risp_env *env, size_t count,
+                              const risp_value *arguments, void *data)
+        {
+            risp_value property[2];
+            property[0] = risp_intern(env, "my-callback");
+            property[1] = risp_intern(env, "function");
+            risp_value function = risp_call(env, "get", 2, property);
+            if (!risp_is_true(env, function))
+                return NULL;
+            return risp_funcall(env, function, count, arguments);
+        }
+
+        RISP_MODULE(env)
+        {
+            risp_define(env, "my-callback-set", 1, 1, set,
+                        "(my-callback-set FUNCTION): Keep FUNCTION.");
+            risp_define(env, "my-callback-run", 0, RISP_MANY, run,
+                        "(my-callback-run &rest ARGUMENTS): Call it.");
+        }
+
+        RISP_MODULE_CLOSE(env)
+        {
+            keep(env, NULL);
+        }
+
+    RISP_MANY is for a function that takes any number of arguments.
+    RISP_MODULE_CLOSE runs when the module is unloaded: UNLOADING, below.
+
+        (module-load "my-callback")
+                                  => t
+        (my-callback-set (lambda (a b) (list b a)))
+                                  => nil
+        (my-callback-run 1 2)     => (2 1)
+
+DATA OF A FUNCTION
+    risp_define makes a function and gives it a name. risp_make_function only
+    makes it, and hands it DATA, a pointer that the C function has again at
+    every call: this is how two Lisp functions with the same C code differ.
+    The finalizer after it frees the data, when Lisp has forgotten the
+    function or when the module is unloaded.
+
+        /* my-counter.c */
+        #include "risp_module.h"
+        #include <stdlib.h>
+
+        static risp_value next(risp_env *env, size_t count,
+                               const risp_value *arguments, void *data)
+        {
+            int64_t *counter = data;
+            return risp_make_integer(env, (*counter)++);
+        }
+
+        static risp_value make(risp_env *env, size_t count,
+                               const risp_value *arguments, void *data)
+        {
+            int64_t *counter = malloc(sizeof *counter);
+            if (counter == NULL)
+                return risp_error(env, "my-counter: out of memory");
+            *counter = count > 0 ? risp_get_integer(env, arguments[0]) : 0;
+            return risp_make_function(env, 0, 0, next,
+                                      "(counter): Return the next integer.",
+                                      counter, free, 0);
+        }
+
+        RISP_MODULE(env)
+        {
+            risp_define(env, "my-counter", 0, 1, make,
+                        "(my-counter &optional START): Count from START.");
+        }
+
+    The finalizer runs also when risp_make_function fails, here because START
+    is no integer: the data is freed once, in any case. It can run on any
+    thread, and cannot call Risp.
+
+        (module-load "my-counter")
+                                  => t
+        (setq a (my-counter 10) b (my-counter))
+        (list (funcall a) (funcall a) (funcall b))
+                                  => (10 11 0)
+
+LONG COMPUTATIONS
+    While C runs nothing can interrupt it, unless it asks. The functions of
+    risp_module.h ask by themselves. A loop that calls none of them has to
+    call risp_charge, which pays for the work as Lisp pays for its own, and
+    returns 1 when the function has to return at once.
+
+        /* my-collatz.c */
+        #include "risp_module.h"
+
+        static risp_value collatz(risp_env *env, size_t count,
+                                  const risp_value *arguments, void *data)
+        {
+            uint64_t n = (uint64_t)risp_get_integer(env, arguments[0]);
+            int64_t steps = 0;
+            while (n > 1 && !risp_charge(env, 1)) {
+                n = n % 2 == 0 ? n / 2 : 3 * n + 1;
+                steps++;
+            }
+            return risp_make_integer(env, steps);
+        }
+
+        RISP_MODULE(env)
+        {
+            risp_value function = risp_make_function(
+                env, 1, 1, collatz,
+                "(my-collatz N): Count the steps from N to 1.", NULL, NULL,
+                RISP_ANY_THREAD);
+            risp_defalias(env, "my-collatz", function);
+        }
+
+    A unit is about one step of the interpreter: one is enough for some tens
+    of operations of C.
+
+        (module-load "my-collatz")
+                                  => t
+        (my-collatz 27)           => 111
+
+THREADS
+    A function runs only on the thread that loaded the module, and is an
+    error on one that spawn started. With RISP_ANY_THREAD, as my-collatz, it
+    runs on all of them, and on several at once: it is for a function that
+    only uses its arguments, or that locks what it shares.
+
+    A module may start threads of its own. They cannot call Risp: a thread
+    leaves its results in C, where a function that Lisp calls finds them.
+
+UNLOADING
+    module-unload takes a module away. Its functions lose their names, the
+    finalizers free their data, RISP_MODULE_CLOSE runs, if the module has it,
+    and the library is closed.
+
+    RISP_MODULE_CLOSE is for the rest. It frees what the module has had since
+    it was loaded, as below; it stops the threads that the module started,
+    and waits for their end; and it takes back what the module left in Lisp,
+    as my-callback did: properties, hooks and variables are not removed for
+    it. It can call Lisp, but not make functions.
+
+        /* my-primes.c */
+        #include "risp_module.h"
+        #include <stdlib.h>
+
+        #define LIMIT 1000000
+
+        /* For every number, whether it is a product of others. */
+        static char *product;
+
+        static risp_value prime_p(risp_env *env, size_t count,
+                                  const risp_value *arguments, void *data)
+        {
+            int64_t n = risp_get_integer(env, arguments[0]);
+            if (n >= LIMIT)
+                return risp_error(env, "my-prime-p: too large a number");
+            if (n < 2 || product[n])
+                return NULL;
+            return risp_intern(env, "t");
+        }
+
+        RISP_MODULE(env)
+        {
+            product = calloc(LIMIT, 1);
+            if (product == NULL) {
+                risp_error(env, "my-primes: out of memory");
+                return;
+            }
+            for (size_t n = 2; n * n < LIMIT; n++)
+                for (size_t m = n * n; !product[n] && m < LIMIT; m += n)
+                    product[m] = 1;
+            risp_define(env, "my-prime-p", 1, 1, prime_p,
+                        "(my-prime-p N): Whether N is a prime number.");
+        }
+
+        RISP_MODULE_CLOSE(env)
+        {
+            free(product);
+        }
+
+    Then the module can be loaded again:
+
+        (module-load "my-primes") => t
+        (list (my-prime-p 999983) (my-prime-p 999981))
+                                  => (t nil)
+        (module-unload "my-primes")
+                                  => t
+        (fboundp 'my-prime-p)     => nil
+        (module-load "my-primes") => t
+        (module-list)
+            => ("my-primes" "my-collatz" "my-counter" "my-callback" "my-list"
+                "my-hex" "my-add")
+
+    To try a change, unload the module, compile it and load it, in this
+    order: a library must not be written while it is in use.
+
+    A module is not unloaded while one of its functions is running, not even
+    by itself: it is an error, and the module stays. When a function was put
+    elsewhere, in a variable or in a hook, calling it later is an error too:
+
+        (module-unload "my-counter")
+                                  => t
+        (condition-case why
+            (funcall a)
+          (error (cadr why)))     => "C module: (counter) was unloaded"
+
+    If RISP_MODULE_CLOSE leaves an error pending, the module is unloaded all
+    the same, and the error is that of module-unload. But the library stays
+    in memory, for what could not be stopped, and cannot be loaded again.
+
+    When RISP_MODULE leaves an error pending the module was never loaded, and
+    RISP_MODULE_CLOSE does not run: RISP_MODULE undoes what it had done.
+
+    A program does not unload its modules when it ends. If one has something
+    to do then, such as writing a file, before the end evaluate
+
+        (mapc 'module-unload (module-list))
+
+SAFETY
+    Risp keeps the mistakes of a module from becoming its own, as far as they
+    go through it:
+
+    - the program decides whether there are modules, and in which directories.
+      Lisp cannot give a path, nor have a library loaded that every user of
+      the system could have written;
+    - a module that is refused, or that fails while it is loaded, leaves no
+      function behind, and none takes the place of an existing one;
+    - a value of the wrong type, one kept from another call, a text that is
+      not UTF-8 or a NULL out of place is an error;
+    - a function that calls itself without end, by way of Lisp, ends with an
+      error;
+    - a thread that the module started gets nothing from Risp, and Lisp
+      cannot call a function that is on another thread, or was unloaded.
+
+    The rest is up to C. Risp cannot stop a module that writes where it
+    should not, frees memory twice or never returns, nor one that means
+    harm: it can do whatever the program can. Load a module only if you would
+    run its author's programs, and keep the directory of modules writable
+    only by you.
+
+    When writing one, compile it with -Wall -Wextra. With GCC and Clang,
+    -fsanitize=undefined adds checks that tell of many mistakes when they
+    happen, and Valgrind finds those with memory.
+
+LIMITS
+    A library is loaded once in a process: a second interpreter cannot have
+    the same module, since its variables would be the same.
+
+    The system may keep a library in memory after it was closed. On Linux it
+    does with the C library musl, and for a library in C++ that has what the
+    linker calls unique symbols. Loaded again, it can have the old variables,
+    and even the old code. So RISP_MODULE sets the variables that the module
+    needs, and does not trust the value they are declared with.
+
+    On a 32-bit system Risp cannot tell a value of another call from one of
+    this call, and may take the one for the other.
+
+THE FUNCTIONS IN C
+    risp_module.h documents each of them. ENV is always the first argument.
+
+        risp_make_integer         the integer VALUE
+        risp_get_integer          the int64_t that VALUE is
+        risp_make_float           the number VALUE
+        risp_get_float            the double that VALUE is
+        risp_make_string          the string of LENGTH bytes at TEXT
+        risp_get_string           the text of VALUE, storing its LENGTH
+        risp_text                 the string TEXT, up to its NUL
+        risp_intern               the symbol NAME
+        risp_is_true              0 if VALUE is nil, or else 1
+        risp_make_function        a function: MIN, MAX, FUNCTION, DOC, DATA,
+                                  FINALIZER and FLAGS
+        risp_defalias             give the name NAME to FUNCTION
+        risp_define               define NAME: MIN, MAX, FUNCTION and DOC
+        risp_call                 call the function NAME with COUNT values at
+                                  ARGUMENTS
+        risp_funcall              call FUNCTION, in the same way
+        risp_error                leave an error pending with MESSAGE
+        risp_exit_pending         1 if an error is pending, or else 0
+        risp_charge               pay UNITS, and do as risp_exit_pending
+        RISP_MODULE               what runs when the module is loaded
+        RISP_MODULE_CLOSE         what runs when it is unloaded
+        RISP_MANY                 as MAX, for any number of arguments
+        RISP_ANY_THREAD           in FLAGS, for a function of all threads
+
+THE PROGRAM
+    A program in Rust that hosts Risp calls risp::module::install, to say in
+    which directories Lisp finds modules, or risp::module::Module::load, to
+    load one by itself. It has the text of risp_module.h in
+    risp::module::HEADER, and this page in risp::module::MANUAL, for those
+    who write modules for it.
+
+SEE ALSO
+    risp-base-index, (module-load), (module-unload), (module-list)
+
+SOURCE
+    The examples are compiled, and their results compared, by the tests of
+    Risp 0.2.0.
