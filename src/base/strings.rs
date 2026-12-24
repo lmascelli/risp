@@ -148,7 +148,7 @@ const STRING_EQ_DOC: &str = "(string= STRING1 STRING2): Return t if STRING1 and 
                  (string= \"foo\" \"foo\") => t\n\
                  (string= \"foo\" \"bar\") => nil";
 
-fn primitive_string_eq<T: LispContext>(
+pub(super) fn primitive_string_eq<T: LispContext>(
     args: &[LispExp<T>],
     _env: Arc<Env<T>>,
     ctx: &T,
@@ -165,7 +165,7 @@ const STRING_LT_DOC: &str = "(string< STRING1 STRING2): Return t if STRING1 sort
                  (string< \"abc\" \"abd\") => t\n\
                  (string< \"abd\" \"abc\") => nil";
 
-fn primitive_string_lt<T: LispContext>(
+pub(super) fn primitive_string_lt<T: LispContext>(
     args: &[LispExp<T>],
     _env: Arc<Env<T>>,
     ctx: &T,
@@ -224,7 +224,7 @@ const SUBSTRING_DOC: &str = "(substring STRING &optional START END): Return the 
                  (substring \"hello\" -3 -1) => \"ll\"\n\
                  (substring \"hello\" 2 9)   signals args-out-of-range";
 
-fn primitive_substring<T: LispContext>(
+pub(super) fn primitive_substring<T: LispContext>(
     args: &[LispExp<T>],
     _env: Arc<Env<T>>,
     ctx: &T,
@@ -485,6 +485,71 @@ fn primitive_intern<T: LispContext>(
     let name = expect_string(&args[0])?;
     charge(ctx, name.len())?;
     Ok(LispExp::symbol(name.to_owned()))
+}
+
+const INTERN_SOFT_DOC: &str = "(intern-soft NAME): Return the symbol named NAME, a string or a \
+                 symbol, if one exists, and nil otherwise, without making one. A symbol \
+                 exists once something has used its name: the reader, `intern', a binding. \
+                 One that nothing uses any more can be forgotten, as `intern' says.\n\n\
+                 Example:\n\
+                 (intern-soft \"car\")              => car\n\
+                 (intern-soft \"no-such-name-yet\") => nil";
+
+fn primitive_intern_soft<T: LispContext>(
+    args: &[LispExp<T>],
+    _env: Arc<Env<T>>,
+    ctx: &T,
+) -> Result<LispExp<T>, EvalError<T>> {
+    exact_arity(args, 1)?;
+    // Every symbol here is interned, so a symbol answers for itself.
+    if let LispExp::Symbol(_) = &args[0] {
+        return Ok(args[0].clone());
+    }
+    let name = expect_string(&args[0])?;
+    charge(ctx, name.len())?;
+    Ok(match crate::lispexp::find_interned(name) {
+        Some(found) => LispExp::Symbol(found),
+        None => LispExp::nil(),
+    })
+}
+
+/// How many symbols `gensym` has made, for the number in the next name.
+static GENSYM_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+const GENSYM_DOC: &str = "(gensym &optional PREFIX): Return a new symbol, named PREFIX, \"g\" \
+                 when it is omitted or nil, followed by a counter that every call \
+                 increases. Symbols here are always interned, so the name is one that no \
+                 symbol has yet: a name already in use is skipped. The counter is the \
+                 process's, not a variable `gensym-counter'.\n\n\
+                 Example:\n\
+                 (gensym)     => g0\n\
+                 (gensym \"x\") => x1";
+
+fn primitive_gensym<T: LispContext>(
+    args: &[LispExp<T>],
+    _env: Arc<Env<T>>,
+    ctx: &T,
+) -> Result<LispExp<T>, EvalError<T>> {
+    arity_between(args, 0, 1)?;
+    let prefix = match args.first() {
+        None => "g",
+        Some(nil) if nil.is_nil() => "g",
+        Some(LispExp::String(text) | LispExp::Symbol(text)) => text.as_str(),
+        Some(other) => {
+            return Err(EvalError::WrongArgumentType {
+                expected: "String or symbol".into(),
+                got: other.clone(),
+            });
+        }
+    };
+    loop {
+        let n = GENSYM_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = format!("{prefix}{n}");
+        charge(ctx, name.len())?;
+        if crate::lispexp::find_interned(&name).is_none() {
+            return Ok(LispExp::symbol(name));
+        }
+    }
 }
 
 const SPLIT_STRING_DOC: &str = "(split-string STRING &optional SEPARATORS): Split STRING into \
@@ -862,5 +927,7 @@ pub(super) fn install<T: LispContext>(into: &Registry<T>) {
     );
     into.function("symbol-name", primitive_symbol_name, SYMBOL_NAME_DOC);
     into.function("intern", primitive_intern, INTERN_DOC);
+    into.function("intern-soft", primitive_intern_soft, INTERN_SOFT_DOC);
+    into.function("gensym", primitive_gensym, GENSYM_DOC);
     into.function("split-string", primitive_split_string, SPLIT_STRING_DOC);
 }

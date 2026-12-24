@@ -67,8 +67,13 @@ mod tests {
             ("(plist-get nil :a)", "nil"),
             ("(plist-get '(:a) :a)", "nil"),
         ]);
-        assert!(condition("(plist-get 5 :a)").starts_with("(wrong-type-argument"));
-        assert!(condition("(plist-get '(:a 1 . 2) :b)").starts_with("(wrong-type-argument"));
+        // As in Emacs, what is not a property list is read as far as it is
+        // one, without an error.
+        check(&[
+            ("(plist-get 5 :a)", "nil"),
+            ("(plist-get '(:a 1 . 2) :b)", "nil"),
+            ("(plist-get '(:a 1 . 2) :a)", "1"),
+        ]);
     }
 
     #[test]
@@ -153,7 +158,10 @@ mod tests {
             // Not 0.1 added ten times, which would stop short of 1.
             ("(car (last (number-sequence 0 1 0.1)))", "1"),
         ]);
-        assert!(condition("(number-sequence 1 2 0)").starts_with("(runtime-error"));
+        assert_eq!(
+            condition("(number-sequence 1 2 0)"),
+            "(args-out-of-range 1 2 0)"
+        );
         let endless = condition("(number-sequence 1 (* 1e308 10))");
         assert!(endless.starts_with("(wrong-type-argument"), "{endless}");
     }
@@ -372,10 +380,11 @@ mod tests {
     // ------------------------------------------------- functions and errors
 
     #[test]
-    fn fboundp_knows_functions_and_macros() {
+    fn fboundp_knows_functions_macros_and_special_forms() {
+        // `if` as in Emacs, where fboundp answers t for a special form.
         check(&[(
             "(defun mine () 1) (mapcar 'fboundp '(car mine push if no-such-function))",
-            "(t t t nil nil)",
+            "(t t t t nil)",
         )]);
     }
 

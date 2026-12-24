@@ -89,6 +89,15 @@ mod tests {
     }
 
     #[test]
+    fn the_evaluator_knows_the_special_forms_the_index_lists() {
+        let mut listed = listed()[2].clone();
+        listed.sort();
+        let mut known = crate::eval::SPECIAL_FORMS.map(String::from).to_vec();
+        known.sort();
+        assert_eq!(listed, known, "SPECIAL_FORMS in eval.rs and the index");
+    }
+
+    #[test]
     fn the_index_counts_what_it_lists() {
         let [functions, macros, special] = listed();
         let flat = BASE_FUNCTION_INDEX.split_whitespace().collect::<Vec<_>>();

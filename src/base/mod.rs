@@ -542,6 +542,7 @@ fn compare_chain<T: LispContext>(
 // Submodules must follow the macros they use because `macro_rules!` has textual scope.
 mod associations;
 mod atoms;
+mod cl_sequences;
 mod collections;
 mod comparisons;
 mod fibers;
@@ -549,12 +550,15 @@ mod functions;
 mod hash_tables;
 mod inspect;
 mod json;
+mod list_tools;
 mod lists;
 mod math;
 mod predicates;
 mod prelude;
 mod readable;
+mod seq_functions;
 mod sequences;
+mod string_tools;
 mod strings;
 mod symbols;
 
@@ -623,6 +627,7 @@ pub fn setup_base_env<T: LispContext>(env: Arc<Env<T>>) {
     let into = Registry::new(&env);
     associations::install(&into);
     atoms::install(&into);
+    cl_sequences::install(&into);
     collections::install(&into);
     comparisons::install(&into);
     fibers::install(&into);
@@ -630,11 +635,14 @@ pub fn setup_base_env<T: LispContext>(env: Arc<Env<T>>) {
     hash_tables::install(&into);
     inspect::install(&into);
     json::install(&into);
+    list_tools::install(&into);
     lists::install(&into);
     math::install(&into);
     predicates::install(&into);
     readable::install(&into);
+    seq_functions::install(&into);
     sequences::install(&into);
+    string_tools::install(&into);
     strings::install(&into);
     symbols::install(&into);
     // After the primitives: the macros expand with some of them.

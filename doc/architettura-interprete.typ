@@ -1848,10 +1848,10 @@ forma finché la voce esiste; le voci delle forme rilasciate escono quando la
 tabella raddoppia. Le forme non crescono, e un ospite che non usa la cache non
 paga nulla. Poiché l'espansione è una
 chiamata in coda, eredita il permesso di sospendersi della posizione in cui
-compare la chiamata alla macro. Non esiste `gensym`: una macro che introduce
-variabili temporanee usa nomi che il codice dell'utente non userà
-(`save-match-data--saved` in `core/lisp/commands.lisp`, nel repository di
-rsedit, ne è un esempio).
+compare la chiamata alla macro. Una macro che introduce variabili temporanee
+prende i loro nomi da `gensym`, che dà un simbolo internato con un nome che
+nessuno usa ancora (@obarray): non esiste `make-symbol`, perché i simboli
+sono sempre internati.
 
 === Il backquote
 
@@ -2872,7 +2872,15 @@ Una primitiva sta in `base/` se avrebbe lo stesso significato in un Lisp senza
 editor: il criterio è poterla scrivere contro `T: LispContext` senza sapere che
 cosa sia `T`. Ogni modulo ha una funzione `install(into: &Registry<T>)` che
 registra le proprie primitive; `setup_base_env` è soltanto l'elenco dei moduli,
-in ordine alfabetico, seguito dal preludio.
+in ordine alfabetico, seguito dal preludio. Nessun nome è registrato da due
+moduli, quindi l'ordine non decide nulla; un host che registra dopo
+`setup_base_env` una primitiva con lo stesso nome la sostituisce.
+
+I nomi presi da Emacs stanno accanto a quelli che estendono: `list_tools`
+(`cadr`, `butlast`, `copy-tree`, `rassq` e simili) accanto a `lists`,
+`seq_functions` e `cl_sequences` accanto a `sequences`, `string_tools` accanto
+a `strings`. Hanno gli argomenti di Emacs e i valori che Emacs 29 dà; dove non
+li hanno, la docstring dice perché e la tabella di @differenze lo riassume.
 
 #estratto("base/mod.rs")[
 ```rust
@@ -2891,19 +2899,23 @@ impl<'a, T: LispContext> Registry<'a, T> {
   header: ([Modulo], [N.], [Primitive]),
   [`associations`], [3], [`plist-get`, `plist-put`, `alist-get`],
   [`atoms`], [5], [`make-atom`, `deref`, `reset`, `compare-and-set`, `swap`],
+  [`cl_sequences`], [7], [`cl-remove-if`, `cl-remove-if-not`, `cl-find-if`, `cl-position`, `cl-reduce`, `cl-some`, `cl-every`],
   [`collections`], [16], [`vector`, `make-vector`, `aref`, `vector-set`, `make-map`, `mapp`, `map-elt`, `map-contains-key`, `map-insert`, `map-delete`, `map-keys`, `map-values`, `map-pairs`, `map-length`, `map-do`, `map-apply`],
   [`comparisons`], [7], [`=`, `<`, `>`, `<=`, `>=`, `max`, `min`],
-  [`fibers`], [2], [`resume`, `fiber-done-p`],
-  [`functions`], [11], [`funcall`, `eval`, `eval-string`, `eval-string-safe`, `throw`, `signal`, `error`, `defalias`, `macroexpand`, `function-doc`, `variable-doc`],
+  [`fibers`], [2], [`fiber-done-p`, `resume`],
+  [`functions`], [14], [`funcall`, `eval`, `throw`, `signal`, `error`, `user-error`, `ignore`, `always`, `defalias`, `macroexpand`, `eval-string`, `eval-string-safe`, `function-doc`, `variable-doc`],
   [`hash_tables`], [11], [`make-hash-table`, `gethash`, `puthash`, `remhash`, `clrhash`, `maphash`, `hash-table-count`, `hash-table-p`, `hash-table-test`, `hash-table-keys`, `hash-table-values`],
-  [`inspect`], [8], [`boundp`, `symbol-value`, `fboundp`, `symbol-function`, `function-arglist`, `all-functions`, `all-macros`, `all-variables`],
+  [`inspect`], [11], [`function-arglist`, `boundp`, `fboundp`, `special-form-p`, `macrop`, `symbol-function`, `symbol-value`, `set`, `all-functions`, `all-macros`, `all-variables`],
   [`json`], [2], [`json-parse-string`, `json-serialize`],
-  [`lists`], [23], [`car`, `cdr`, `cons`, `list`, `nth`, `nthcdr`, `last`, `length`, `append`, `reverse`, `sort`, `member`, `memq`, `assoc`, `assq`, `elt`, `mapcar`, `mapc`, `apply`, `identity`, `add-to-list`, `append-to-list`, `remove-from-list`],
-  [`math`], [20], [`+`, `-`, `*`, `/`, `mod`, `%`, `abs`, `floor`, `ceiling`, `round`, `truncate`, `sqrt`, `expt`, `logand`, `logior`, `logxor`, `lognot`, `ash`, `1+`, `1-`],
+  [`list_tools`], [20], [`cadr`, `cddr`, `caar`, `cdar`, `car-safe`, `cdr-safe`, `butlast`, `nbutlast`, `copy-sequence`, `copy-tree`, `flatten-tree`, `mapcan`, `rassq`, `rassoc`, `assoc-default`, `assoc-string`, `member-ignore-case`, `proper-list-p`, `safe-length`, `ensure-list`],
+  [`lists`], [23], [`add-to-list`, `append-to-list`, `remove-from-list`, `car`, `cdr`, `cons`, `list`, `nth`, `nthcdr`, `last`, `length`, `append`, `reverse`, `sort`, `member`, `memq`, `assoc`, `assq`, `elt`, `mapcar`, `mapc`, `apply`, `identity`],
+  [`math`], [22], [`abs`, `floor`, `ceiling`, `round`, `truncate`, `natnump`, `random`, `sqrt`, `expt`, `logand`, `logior`, `logxor`, `lognot`, `ash`, `+`, `-`, `*`, `/`, `mod`, `%`, `1+`, `1-`],
   [`predicates`], [14], [`eq`, `eql`, `equal`, `null`, `not`, `consp`, `listp`, `stringp`, `numberp`, `symbolp`, `functionp`, `vectorp`, `zerop`, `atom`],
   [`readable`], [3], [`read`, `prin1-to-string`, `readablep`],
-  [`sequences`], [8], [`remove`, `delete-dups`, `take`, `number-sequence`, `seq-filter`, `seq-find`, `seq-some`, `seq-reduce`],
-  [`strings`], [22], [`concat`, `string-join`, `substring`, `string=`, `string<`, `string-diff`, `string-prefix-p`, `string-suffix-p`, `string-search`, `string-replace`, `upcase`, `downcase`, `string-trim`, `string-trim-left`, `string-trim-right`, `format`, `make-string`, `number-to-string`, `string-to-number`, `symbol-name`, `intern`, `split-string`],
+  [`seq_functions`], [14], [`seq-remove`, `seq-every-p`, `seq-count`, `seq-uniq`, `seq-position`, `seq-contains-p`, `seq-take`, `seq-drop`, `seq-subseq`, `seq-sort`, `seq-max`, `seq-min`, `seq-elt`, `seq-length`],
+  [`sequences`], [14], [`remove`, `delete`, `delq`, `remq`, `nreverse`, `nconc`, `mapconcat`, `delete-dups`, `take`, `number-sequence`, `seq-filter`, `seq-find`, `seq-some`, `seq-reduce`],
+  [`string_tools`], [16], [`string-empty-p`, `string-blank-p`, `string-lines`, `string-remove-prefix`, `string-remove-suffix`, `string-reverse`, `string-to-list`, `string-to-vector`, `string-version-lessp`, `compare-strings`, `string-distance`, `capitalize`, `upcase-initials`, `string-equal`, `string-greaterp`, `substring-no-properties`],
+  [`strings`], [24], [`make-string`, `concat`, `string-join`, `string=`, `string<`, `string-diff`, `substring`, `string-prefix-p`, `string-suffix-p`, `string-search`, `string-replace`, `upcase`, `downcase`, `string-trim`, `string-trim-left`, `string-trim-right`, `format`, `number-to-string`, `string-to-number`, `symbol-name`, `intern`, `intern-soft`, `gensym`, `split-string`],
   [`symbols`], [2], [`put`, `get`],
 )
 
@@ -2918,7 +2930,9 @@ Le macro di base (`push`, `pop`, `incf`, `decf`, `if-let`, `when-let`,
 libreria con `include_str!`. `base/prelude.rs` legge il file e lega ogni
 definizione come farebbe `defmacro`, senza valutare nulla: per questo
 `setup_base_env` non ha bisogno di un contesto, e il file può contenere solo
-`defmacro`.
+`defmacro`. `push`, `pop`, `incf` e `decf` vogliono come `PLACE` il nome di una
+variabile, perché non c'è `setf`: altro segnala `wrong-type-argument` con dati
+`(symbolp PLACE)` mentre la macro si espande, come facevano quelle di rsedit.
 
 Le macro non catturano la radice che le contiene, ma un ambiente loro con le
 sole funzioni che usano mentre si espandono (`USED`). Catturare la radice
@@ -2936,7 +2950,7 @@ primitive ripetitive, così una famiglia intera è una riga per primitiva:
   header: ([Macro], [Che primitiva genera]),
   [`predicate!`], [Un argomento; `t` se corrisponde a un pattern (o, con `not`, se non corrisponde). `consp`, `stringp`, `atom` e simili.],
   [`number_op!`, `string_op!`], [Un argomento numerico o stringa a cui si applica un metodo di `f64` o di `String` (`abs`, `upcase`).],
-  [`to_integer!`], [Un numero arrotondato con un metodo di `f64`, senza zero negativo (`floor`, `ceiling`, `round`, `truncate`).],
+  [`to_integer!`], [Un numero, o il quoziente esatto di due, arrotondato in uno dei modi di `Rounding`, senza zero negativo (`floor`, `ceiling`, `round`, `truncate`).],
   [`fold_bits!`], [Interi combinati bit per bit (`logand`, `logior`, `logxor`).],
   [`fold_numbers!`], [Almeno un argomento; piega i numeri con un metodo (`max`, `min`).],
   [`name_list!`], [Nessun argomento; la lista ordinata dei nomi di uno spazio (`all-functions`).],
@@ -2958,6 +2972,14 @@ Le funzioni di aiuto leggono gli argomenti in modo uniforme:
   ferma quando glielo si dice, così `seq-find` paga solo ciò che guarda; una
   coda puntata è un errore. La usano le primitive di `sequences`;
 - `call_callable` chiama una lambda, una primitiva o un simbolo (@chiamate);
+- `sequences::elements_of` raccoglie gli elementi di una lista, di un vettore o
+  di una stringa, i caratteri come codici, con un'unità di carburante per
+  elemento, e dice di che tipo era la sequenza; `sequences::rebuilt` ne rifà
+  una dello stesso tipo. Le usano `seq_functions` e `cl_sequences`, così
+  `seq-take` su una stringa restituisce una stringa;
+- `cl_sequences::keywords` legge le parole chiave di cl-lib: solo quelle che
+  la funzione ammette, la prima di due uguali, `nil` per una senza valore;
+  le altre segnalano `error` con `"Bad keyword argument"`;
 - `find_member` e `find_assoc` sono il cuore di `member`/`memq` e di
   `assoc`/`assq`: camminano sulle celle senza copiare la lista, con un'unità
   di carburante per cella, e ricevono il confronto. `member` e `assoc`
@@ -2973,11 +2995,20 @@ Le funzioni di aiuto leggono gli argomenti in modo uniforme:
   columns: (4.4cm, 1fr),
   header: ([Primitive], [Comportamento]),
   [`+ - * /`], [Tutto in `f64`: `(/ 1 3)` vale `0.333…`; per una divisione intera si usa `floor`. `(- x)` cambia segno, `(/ x)` è il reciproco; dividere per zero è un `RuntimeMessage`, non un infinito.],
-  [`round`], [A metà fra due interi si allontana da zero: `(round 2.5)` vale 3, `(round -2.5)` vale -3.],
+  [`round`], [A metà fra due interi si allontana da zero: `(round 2.5)` vale 3, `(round -2.5)` vale -3, e così `(round 5 2)`.],
+  [`floor`, `ceiling`, `round`, `truncate` con `DIVISOR`], [Arrotondano il quoziente esatto, non quello in virgola mobile: `(floor 1 0.1)` vale 9, come in Emacs, anche se `(/ 1 0.1)` vale 10. Il quoziente in virgola mobile è al più uno di troppo, e il resto calcolato con `mul_add` lo mostra. Un `DIVISOR` zero segnala come `mod`; `nil` è nessun `DIVISOR`.],
   [`logand`, `logior`, `logxor`, `lognot`, `ash`], [Interi fino a $2^53$ in valore assoluto, oltre i quali un `f64` non li rappresenta tutti; uno più grande segnala `args-out-of-range`. I negativi valgono in complemento a due.],
-  [`plist-get`, `plist-put`, `alist-get`], [Confrontano con `eq`: una stringa non si trova mai. `plist-put` restituisce una lista nuova, che condivide le celle dopo il valore cambiato.],
-  [`remove`, `delete-dups`], [Restituiscono una copia dello stesso tipo, lista o vettore; confrontano con `equal`. `delete-dups` tiene gli elementi visti in una `HashTable`, quindi non confronta ogni coppia.],
-  [`number-sequence`], [Ogni numero è `FROM + n * STEP`, non una somma ripetuta: gli arrotondamenti non si accumulano.],
+  [`plist-get`, `plist-put`, `alist-get`], [Confrontano con `eq`, o con il `PREDICATE` di `plist-get` e `plist-put` e il `TESTFN` di `alist-get`, chiamati con la chiave della lista e quella cercata: con `'equal` una stringa si trova. Una `PLIST` malformata è letta finché è una plist, il resto vale `nil`. `plist-put` restituisce una lista nuova, che condivide le celle dopo il valore cambiato.],
+  [`remove`, `delete-dups`], [Restituiscono una copia dello stesso tipo, lista, vettore o, per `remove`, stringa; confrontano con `equal`. `delete-dups` tiene gli elementi visti in una `HashTable`, quindi non confronta ogni coppia.],
+  [`delete`, `delq`, `remq`, `nreverse`, `nconc`, `nbutlast`], [Le liste non si cambiano sul posto: restituiscono una lista nuova, come `remove`, `reverse`, `append` e `butlast`, e il valore va tenuto, `(setq l (delete x l))`. `delq` e `remq` vogliono una lista e confrontano con `eq`.],
+  [Caratteri], [Gli elementi di una stringa sono codici di carattere, numeri, come in Emacs: per `seq-*`, `cl-*`, `mapconcat`, `string-to-list`, `string-to-vector` e `capitalize` di un numero. `elt` resta com'era e restituisce una stringa di un carattere.],
+  [`cl-remove-if`, `cl-find-if`, `cl-position`, `cl-reduce`, `cl-some`, `cl-every`], [Parole chiave di cl-lib, lette da `keywords`. `:start` ed `:end` oltre la fine valgono la fine per le prime tre, uno negativo è `args-out-of-range`; `cl-reduce` li prende come `seq-subseq`, negativi dalla fine e fuori dalla sequenza `error`. `:test` è chiamato con l'elemento cercato e quello della sequenza; `:key` non si applica al valore iniziale di `cl-reduce`.],
+  [`seq-uniq`, `seq-contains-p`, `seq-position`], [`TESTFN` riceve prima l'elemento della sequenza, come in seq.el. Senza `TESTFN`, `seq-uniq` tiene gli elementi visti in una `HashTable`.],
+  [`string-version-lessp`], [Confronta come `filenvercmp` di gnulib, la funzione che Emacs chiama: cifre per valore, `~` prima di tutto, suffissi come `.tar.gz` contati solo a parità del resto. Un test lo confronta con l'ordine di `sort -V` di GNU.],
+  [`compare-strings`], [`t` o, con segno, uno più i caratteri uguali in testa. Indici negativi dalla fine, un `END` oltre la stringa vale la sua lunghezza; fuori dalla stringa `args-out-of-range` con dati `(STRINGA START END)`.],
+  [`random`], [SplitMix64, una sequenza per tutto il processo, inizializzata dall'orologio alla prima chiamata. `(random "seme")` la rende ripetibile; `(random 0)` segnala `args-out-of-range`; senza limite, un intero fra $-2^53$ e $2^53$.],
+  [`gensym`, `intern-soft`], [I simboli sono sempre internati: `gensym` salta un nome già nell'obarray (@obarray), `intern-soft` lo cerca senza aggiungerlo.],
+  [`number-sequence`], [Ogni numero è `FROM + n * STEP`, non una somma ripetuta: gli arrotondamenti non si accumulano. Uno `STEP` zero segnala `args-out-of-range`.],
   [`string-search`, `string-replace`], [Testo letterale. L'indice è in caratteri. La lunghezza del risultato di `string-replace` è calcolata e pagata prima di allocare.],
   [`mod`, `%`], [La stessa funzione: il segno del risultato segue il divisore, `(% -7 2)` vale 1.],
   [`car`, `cdr`], [Su `nil` restituiscono `nil`; su una lista puntata `cdr` restituisce la coda.],
@@ -3001,7 +3032,8 @@ Le funzioni di aiuto leggono gli argomenti in modo uniforme:
   [`json-parse-string`, `json-serialize`], [Chiamano `parse_json` e `write_json`. Un errore di lettura segnala `json-parse-error` con dati `(MESSAGGIO RIGA COLONNA POSIZIONE)`; un valore senza significato JSON segnala `wrong-type-argument` con dati `(json-value-p PARTE)`. Un'unità di carburante per byte.],
   [`prin1-to-string`, `readablep`], [Scrivono con `write_readable`. Ciò che non si rilegge fa segnalare `wrong-type-argument` con dati `(readablep PARTE)` alla prima e restituire `nil` alla seconda. Un'unità di carburante per byte scritto.],
   [`eval`, `eval-string`], [Valutano nell'ambiente del #emph[chiamante]: `(let ((x 5)) (eval 'x))` vale 5. `eval-string` valuta solo la prima espressione.],
-  [`boundp`, `symbol-value`], [Guardano lo spazio delle variabili dall'ambiente del chiamante.],
+  [`boundp`, `symbol-value`, `set`], [Guardano lo spazio delle variabili dall'ambiente del chiamante; `set` cambia il legame che `symbol-value` leggerebbe, o ne crea uno globale.],
+  [`fboundp`, `special-form-p`, `macrop`], [`fboundp` risponde `t` anche per le forme speciali, come in Emacs; `special-form-p` riconosce quelle dell'elenco `SPECIAL_FORMS` del valutatore, che `index_tests.rs` confronta con l'indice.],
   [`function-arglist`], [La lista dei parametri come stringhe, con `&optional` e `&rest`; quelli di una primitiva sono letti dalla firma con cui comincia la docstring.],
   [`defalias`], [Dato un nome, lega un simbolo che lo nomina: segue le ridefinizioni. Una macro è legata com'è in quel momento. Il legame va dove lo metterebbe `defun`.],
   [`macroexpand`], [Espande con `expand_macro`, la stessa funzione del valutatore, finché in testa c'è una macro.],
@@ -3051,13 +3083,22 @@ codice da Emacs deve conoscerle.
   [Caratteri], [Nessun tipo carattere né sintassi `?a`; `make-string` prende una stringa e ne usa il primo carattere.], [`?a` è l'intero 97; `make-string` prende un carattere.],
   [Lambda citata], [`'(lambda ...)` non è chiamabile; `#'(lambda ...)` dà una chiusura.], [Chiamabile.],
   [`#'X`], [Si legge `(function X)` e si stampa così; un `#` seguito da altro resta un carattere di simbolo.], [Si stampa `#'X`; `#` comincia altre sintassi di lettura.],
-  [Condizioni], [Nessuna gerarchia né `define-error`; `error` e `t` intercettano qualunque errore.], [Gerarchie dichiarate.],
+  [Condizioni], [Nessuna gerarchia né `define-error`; `error` e `t` intercettano qualunque errore, `user-error` compreso.], [Gerarchie dichiarate.],
+  [Liste distruttive], [`delete`, `delq`, `nreverse`, `nconc`, `nbutlast` restituiscono una lista nuova; l'argomento non cambia.], [Cambiano le celle dell'argomento.],
+  [`round` a metà], [Lontano da zero: `(round 2.5)` e `(round 5 2)` valgono 3.], [Al pari: 2.],
+  [Divisione per zero in `floor` e simili], [`runtime-error`, come `mod` e `/`.], [`arith-error`.],
+  [`random` senza limite], [Un intero fra $-2^53$ e $2^53$.], [Un fixnum qualunque.],
+  [`natnump`], [`(natnump 1.0)` vale `t`: non ci sono interi separati.], [`nil`: 1.0 non è un intero.],
+  [`special-form-p`], [`t` anche per `prog2`, `dolist`, `dotimes`, `when` e `unless`, che qui sono forme speciali.], [Sono macro.],
+  [`set` su una variabile di `let`], [Cambia il legame lessicale visibile, come `symbol-value` lo legge.], [Con `lexical-binding` cambia solo il valore globale o dinamico.],
+  [`gensym` e `mapconcat` con argomenti che non sono stringhe], [`(gensym 5)` e un SEPARATOR che non è una stringa segnalano `wrong-type-argument`.], [`gensym` scrive il numero come prefisso; il separatore fra un solo elemento non è letto.],
+  [`seq-elt` e `cl-*` con indici negativi], [`args-out-of-range`.], [`seq-elt` su una lista dà il primo elemento; `cl-remove-if` su una lista ha risultati propri.],
   [`format` con `%S`], [Come `%s`: `(format "%S" "a")` vale `"a"`.], [Stampa leggibile: le virgolette restano.],
   [`eval-string`], [Valuta solo la prima espressione.], [(non esiste; si usa `read` + `eval`)],
   [`(sort seq pred)`], [Conserva la sequenza originale.], [La forma tradizionale a due argomenti può modificare la sequenza.],
   [`add-to-list`], [Accetta più elementi, nessun `APPEND`; aggiorna il legame visibile più vicino, anche lessicale, e vuole una variabile che contenga già una lista.], [Un elemento, poi `APPEND` e `COMPARE-FN`; aggiorna il valore globale del simbolo.],
   [Espressioni regolari], [Sintassi del crate `regex` di Rust (`(...)`), senza lookaround.], [Sintassi Emacs (`\(...\)`).],
-  [Macro], [Niente `gensym`; la docstring si legge con `function-doc`, che cerca fra le macro un nome che non è una funzione; espanse a ogni valutazione, salvo che l'ospite chieda la cache (`cache_macro_expansions`).], [`gensym`, docstring, espansione memorizzata dal compilatore.],
+  [Macro], [`gensym` dà simboli internati, con un nome che nessuno usa ancora, e niente `make-symbol`; la docstring si legge con `function-doc`, che cerca fra le macro un nome che non è una funzione; espanse a ogni valutazione, salvo che l'ospite chieda la cache (`cache_macro_expansions`).], [`gensym` e `make-symbol` danno simboli non internati, docstring, espansione memorizzata dal compilatore.],
   [`yield`, `fiber`, `spawn`, atomi], [Presenti (@fiber, @thread).], [Assenti.],
   [`read`], [Solo da una stringa, che deve contenere un solo valore.], [Anche da buffer e marcatori; ignora ciò che segue il primo valore.],
   [JSON], [`false` e `null` sono i simboli `false` e `null`; `nil`, le liste e gli altri simboli non si scrivono; le chiavi escono ordinate.], [`:false` e `:null` per difetto, scelti con `:false-object` e `:null-object`; `nil` si scrive come `{}`; liste associative e plist diventano oggetti.],

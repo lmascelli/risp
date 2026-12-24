@@ -292,6 +292,52 @@ fn primitive_error<T: LispContext>(
     })
 }
 
+const USER_ERROR_DOC: &str = "(user-error FORMAT &rest ARGS): Signal the condition `user-error' \
+                 with the text `format' makes of FORMAT and ARGS: an error in what the user \
+                 asked for, not in the program. A handler for `error' receives it too, as \
+                 in Emacs, where `user-error' is a kind of `error'.\n\n\
+                 Example:\n\
+                 (condition-case e (user-error \"No %s here\" 'key) (user-error e))\n\
+                 => (user-error \"No key here\")";
+
+fn primitive_user_error<T: LispContext>(
+    args: &[LispExp<T>],
+    env: Arc<Env<T>>,
+    ctx: &T,
+) -> Result<LispExp<T>, EvalError<T>> {
+    let text = strings::primitive_format(args, env, ctx)?;
+    Err(EvalError::Signal {
+        symbol: LispExp::symbol("user-error".into()),
+        data: LispExp::proper_list(vec![text]),
+    })
+}
+
+const IGNORE_DOC: &str = "(ignore &rest ARGUMENTS): Return nil, whatever the ARGUMENTS: a \
+                 function to pass where one is wanted and nothing is to be done.\n\n\
+                 Example:\n\
+                 (ignore 1 2) => nil";
+
+fn primitive_ignore<T: LispContext>(
+    _args: &[LispExp<T>],
+    _env: Arc<Env<T>>,
+    _ctx: &T,
+) -> Result<LispExp<T>, EvalError<T>> {
+    Ok(LispExp::nil())
+}
+
+const ALWAYS_DOC: &str = "(always &rest ARGUMENTS): Return t, whatever the ARGUMENTS: a \
+                 predicate that holds for everything.\n\n\
+                 Example:\n\
+                 (always 1 2) => t";
+
+fn primitive_always<T: LispContext>(
+    _args: &[LispExp<T>],
+    _env: Arc<Env<T>>,
+    _ctx: &T,
+) -> Result<LispExp<T>, EvalError<T>> {
+    Ok(LispExp::t())
+}
+
 const DEFALIAS_DOC: &str = "(defalias SYMBOL DEFINITION): Make SYMBOL another name for DEFINITION, \
                  a function or the name of a function or of a macro, and return SYMBOL. \
                  SYMBOL is bound where a `defun' in the same place would bind it.\n\n\
@@ -367,6 +413,9 @@ pub(super) fn install<T: LispContext>(into: &Registry<T>) {
     into.function("throw", primitive_throw, THROW_DOC);
     into.function("signal", primitive_signal, SIGNAL_DOC);
     into.function("error", primitive_error, ERROR_DOC);
+    into.function("user-error", primitive_user_error, USER_ERROR_DOC);
+    into.function("ignore", primitive_ignore, IGNORE_DOC);
+    into.function("always", primitive_always, ALWAYS_DOC);
     into.function("defalias", primitive_defalias, DEFALIAS_DOC);
     into.function("macroexpand", primitive_macroexpand, MACROEXPAND_DOC);
     into.function("eval-string", primitive_eval_string, EVAL_STRING_DOC);

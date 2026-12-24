@@ -18,7 +18,7 @@ DESCRIPTION
     documentation begins with.
     In rsedit, C-h f on a function name opens its help.
 
-    There are 157 base function names, including aliases, 7 macros and 29
+    There are 230 base function names, including aliases, 7 macros and 29
     special form names in this version. What an embedding application adds
     is not included.
 
@@ -33,11 +33,14 @@ NUMBERS AND ARITHMETIC
         1+                        add one
         1-                        subtract one
         abs                       the absolute value
-        floor                     round down to an integral numeric value
-        ceiling                   round up to an integral numeric value
+        floor                     round down to an integer; also a quotient
+        ceiling                   round up to an integer; also a quotient
         round                     round to the closest; halfway, away from
                                   zero
-        truncate                  drop the fraction, rounding toward zero
+        truncate                  drop the fraction, rounding toward zero;
+                                  also a quotient
+        random                    a pseudo-random integer, below a limit if
+                                  given
         max                       the largest argument
         min                       the smallest argument
         sqrt                      the square root
@@ -67,7 +70,11 @@ EQUALITY AND TYPES
         atom                      whether a value is not a cons cell
         consp                     whether a value is a cons cell
         listp                     whether a value is a cons cell or nil
+        proper-list-p             the length of a list ending in nil; nil
+                                  otherwise
         numberp                   whether a value is a number
+        natnump                   whether a value is a whole number not
+                                  below zero
         stringp                   whether a value is a string
         symbolp                   whether a value is a symbol
         vectorp                   whether a value is a vector
@@ -79,40 +86,121 @@ BUILDING AND READING LISTS
         list                      a proper list of the arguments
         car                       the head of a cons cell; nil gives nil
         cdr                       the tail of a cons cell; nil gives nil
+        cadr                      the second element: the car of the cdr
+        cddr                      the cdr of the cdr
+        caar                      the car of the car
+        cdar                      the cdr of the car
+        car-safe                  the car of a cons cell; nil for anything
+                                  else
+        cdr-safe                  the cdr of a cons cell; nil for anything
+                                  else
         nth                       the list element at a zero-based index
         nthcdr                    the list tail after N cells
         last                      the last cell of a list, or its last N
+        butlast                   a copy of a list without its last N
+                                  elements
+        nbutlast                  the same as butlast: lists are never
+                                  changed in place
         append                    join lists, sharing the final argument
+        nconc                     join lists into a new one, the last
+                                  argument as its tail
+        ensure-list               a list as it is; anything else in a list
+                                  of one
+        copy-sequence             a new list, vector or string with the same
+                                  elements
+        copy-tree                 a copy with every cons cell new, and the
+                                  vectors with VECP
+        flatten-tree              the atoms of a tree, at any depth, in one
+                                  list
         take                      the first N elements of a list
         number-sequence           the numbers from one to another, a step
                                   apart
         identity                  return the argument unchanged
+        ignore                    return nil, whatever the arguments
+        always                    return t, whatever the arguments
 
 SEQUENCES AND ASSOCIATION LISTS
         length                    the length of a list, vector or string
+        safe-length               the number of cons cells, even of a dotted
+                                  list
         elt                       an element of a list, vector or string
         reverse                   a new sequence in the opposite order
+        nreverse                  the same as reverse: lists are never
+                                  reversed in place
         sort                      stable ordered copy of a proper list or
                                   vector, using a strict two-argument predicate
         member                    find an equal element and return a list tail
         memq                      find an eq element and return a list tail
+        member-ignore-case        find a string ignoring case and return a
+                                  list tail
         remove                    a copy without the elements equal to a value
+        delete                    the same as remove: lists are never
+                                  changed in place
+        delq                      a copy of a list without the elements eq
+                                  to a value
+        remq                      the same as delq
         delete-dups               a copy with one of each group of equal
                                   elements
         assoc                     find an association by a structurally equal
                                   key
         assq                      find an association by an eq key
-        alist-get                 the value under an eq key, or a default
-        plist-get                 the value after a key in a property list
+        rassq                     find an association by an eq cdr
+        rassoc                    find an association by an equal cdr
+        assoc-default             the cdr of the first element a test
+                                  matches
+        assoc-string              find an element by text, a string or a
+                                  symbol
+        alist-get                 the value under a key, or a default; keys
+                                  compared with eq or a given function
+        plist-get                 the value after a key in a property list;
+                                  keys compared with eq or a given function
         plist-put                 a copy of a property list with one key set
         mapcar                    call a function on list or vector
                                   elements; collect results
         mapc                      call for effects; return the input
                                   sequence
+        mapconcat                 call a function on each element; join the
+                                  strings it returns
+        mapcan                    call a function on each element; join the
+                                  lists it returns
         seq-filter                the list of elements a predicate accepts
         seq-find                  the first element a predicate accepts
         seq-some                  the first non-nil value a predicate returns
         seq-reduce                combine the elements into one value
+        seq-remove                the list of elements a predicate refuses
+        seq-every-p               whether a predicate accepts every element
+        seq-count                 how many elements a predicate accepts
+        seq-uniq                  the list of elements without later equal
+                                  ones
+        seq-position              the index of the first equal element, or
+                                  nil
+        seq-contains-p            whether an element is equal to a value
+        seq-take                  the first N elements, in a sequence of the
+                                  same kind
+        seq-drop                  the elements after the first N, of the
+                                  same kind
+        seq-subseq                the elements between two indices, of the
+                                  same kind
+        seq-sort                  a stable sorted copy, of the same kind
+        seq-max                   the largest number of a sequence
+        seq-min                   the smallest number of a sequence
+        seq-elt                   the element at an index; a character's
+                                  code
+        seq-length                the number of elements, or of characters
+        cl-remove-if              a copy without the elements a predicate
+                                  accepts; keywords
+        cl-remove-if-not          a copy with only the elements a predicate
+                                  accepts; keywords
+        cl-find-if                the first element a predicate accepts;
+                                  keywords
+        cl-position               the index of a value, with :test and other
+                                  keywords
+        cl-reduce                 combine the elements, with :initial-value
+                                  and other keywords
+        cl-some                   the first non-nil value of a predicate
+                                  over one or more sequences
+        cl-every                  whether a predicate holds over one or more
+                                  sequences
         apply                     call with arguments spliced from a final
                                   list
 
@@ -158,16 +246,37 @@ STRINGS AND TEXT
         concat                    join strings
         string-join               join a list of strings, with a separator
         substring                 part of a string, using character indices
+        substring-no-properties   the same as substring
         split-string              split on whitespace or a literal separator
         string=                   whether two strings have equal contents
+        string-equal              the same comparison as string=
         string<                   compare strings lexicographically
+        string-greaterp           whether a string sorts after another
+        string-version-lessp      compare names with versions: runs of
+                                  digits by value
+        compare-strings           compare parts of two strings; t or where
+                                  they differ
         string-prefix-p           whether a string begins with another
         string-suffix-p           whether a string ends with another
+        string-remove-prefix      a string without a prefix it begins with
+        string-remove-suffix      a string without a suffix it ends with
         string-search             the index of a literal text, or nil
         string-replace            replace every occurrence of a literal text
+        string-reverse            the characters in the opposite order
+        string-lines              the lines of a string, without their
+                                  newlines
+        string-to-list            the list of the codes of the characters
+        string-to-vector          the vector of the codes of the characters
+        string-empty-p            whether a string is empty
+        string-blank-p            0 if a string holds only whitespace, else
+                                  nil
+        string-distance           the Levenshtein distance between two
+                                  strings
         string-diff               one replacement turning BEFORE into AFTER
         upcase                    a copy with letters converted to uppercase
         downcase                  a copy with letters converted to lowercase
+        capitalize                each word with a capital, the rest small
+        upcase-initials           each word's first letter in capitals
         string-trim               a copy without the whitespace at either end
         string-trim-left          a copy without the whitespace at its start
         string-trim-right         a copy without the whitespace at its end
@@ -179,6 +288,10 @@ NUMBERS, SYMBOL NAMES AND PROPERTIES
                                   failure
         symbol-name               the string naming a symbol
         intern                    the interned symbol with a given name
+        intern-soft               the symbol with a name, or nil, without
+                                  making one
+        gensym                    a new symbol named by a prefix and a
+                                  counter
         put                       store a property on a symbol
         get                       read a symbol property, or nil
 
@@ -205,7 +318,11 @@ BINDINGS, DEFINITIONS AND DOCUMENTATION
         boundp                    whether a symbol has a visible variable
                                   binding
         symbol-value              the visible value of a symbol
-        fboundp                   whether a symbol names a function or a macro
+        set                       assign a variable whose name is evaluated
+        fboundp                   whether a symbol names a function, a macro
+                                  or a special form
+        special-form-p            whether a symbol names a special form
+        macrop                    whether a symbol names a macro
         symbol-function           the function a symbol names, or nil
         defalias                  give a function or a macro another name
         function-doc              the documentation of a named function
@@ -233,6 +350,8 @@ FIBERS AND NON-LOCAL EXITS
         signal                    raise a Lisp condition with associated data
         error                     raise the condition error with a formatted
                                   text
+        user-error                raise the condition user-error with a
+                                  formatted text
 
 MACROS
     These are written in Lisp and expand into the forms below. A macro name

@@ -467,7 +467,7 @@ const SORT_DOC: &str = "(sort SEQUENCE PREDICATE): Return a new proper list or v
                  (sort '((2 a) (1 b) (2 c)) (lambda (x y) (< (car x) (car y))))\n\
                  => ((1 b) (2 a) (2 c))";
 
-fn primitive_sort<T: LispContext>(
+pub(super) fn primitive_sort<T: LispContext>(
     args: &[LispExp<T>],
     env: Arc<Env<T>>,
     ctx: &T,

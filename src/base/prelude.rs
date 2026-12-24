@@ -5,8 +5,8 @@ use crate::ParserError;
 const PRELUDE: &str = include_str!("prelude.lisp");
 
 /// The functions the macros call while they expand.
-const USED: [&str; 9] = [
-    "=", "car", "cdr", "cons", "consp", "error", "length", "list", "reverse",
+const USED: [&str; 11] = [
+    "=", "car", "cdr", "cons", "consp", "error", "length", "list", "reverse", "signal", "symbolp",
 ];
 
 /// Bind the prelude's macros in `env`.

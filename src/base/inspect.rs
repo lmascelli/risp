@@ -84,13 +84,14 @@ fn primitive_symbol_value<T: LispContext>(
         .ok_or_else(|| EvalError::UnboundVariable(name.to_string()))
 }
 
-const FBOUNDP_DOC: &str = "(fboundp SYMBOL): Return t if SYMBOL names a function or a macro in \
-     the current environment, nil otherwise.\n\n\
-     The special forms, such as `if' and `let', are built into the evaluator and bound to \
-     nothing: it answers nil for them. `functionp' leaves out the macros, and also takes a \
-     function itself.\n\n\
+const FBOUNDP_DOC: &str = "(fboundp SYMBOL): Return t if SYMBOL names something that can be \
+     called: a function or a macro in the current environment, or one of the special forms, \
+     such as `if' and `let', as in Emacs; nil otherwise.\n\n\
+     `functionp' leaves out the macros and the special forms, and also takes a function \
+     itself.\n\n\
      Example:\n\
      (fboundp 'car)              => t\n\
+     (fboundp 'if)               => t\n\
      (fboundp 'no-such-function) => nil";
 
 fn primitive_fboundp<T: LispContext>(
@@ -101,7 +102,46 @@ fn primitive_fboundp<T: LispContext>(
     exact_arity(args, 1)?;
     let name = expect_symbol(&args[0])?;
     Ok(LispExp::boolean(
-        env.function(name).is_some() || env.macro_binding(name).is_some(),
+        env.function(name).is_some() || env.macro_binding(name).is_some() || is_special_form(name),
+    ))
+}
+
+/// Whether NAME is one of the special forms the evaluator handles itself.
+fn is_special_form(name: &str) -> bool {
+    crate::eval::SPECIAL_FORMS.contains(&name)
+}
+
+const SPECIAL_FORM_P_DOC: &str = "(special-form-p OBJECT): Return t if OBJECT is a symbol naming \
+     one of the special forms, such as `if' or `setq', and nil for anything else.\n\n\
+     Example:\n\
+     (special-form-p 'if)  => t\n\
+     (special-form-p 'car) => nil";
+
+fn primitive_special_form_p<T: LispContext>(
+    args: &[LispExp<T>],
+    _env: Arc<Env<T>>,
+    _ctx: &T,
+) -> Result<LispExp<T>, EvalError<T>> {
+    exact_arity(args, 1)?;
+    Ok(LispExp::boolean(
+        matches!(&args[0], LispExp::Symbol(name) if is_special_form(name)),
+    ))
+}
+
+const MACROP_DOC: &str = "(macrop OBJECT): Return t if OBJECT is a symbol naming a macro in the \
+     current environment, and nil for anything else.\n\n\
+     Example:\n\
+     (macrop 'push) => t\n\
+     (macrop 'car)  => nil";
+
+fn primitive_macrop<T: LispContext>(
+    args: &[LispExp<T>],
+    env: Arc<Env<T>>,
+    _ctx: &T,
+) -> Result<LispExp<T>, EvalError<T>> {
+    exact_arity(args, 1)?;
+    Ok(LispExp::boolean(
+        matches!(&args[0], LispExp::Symbol(name) if env.macro_binding(name).is_some()),
     ))
 }
 
@@ -199,6 +239,39 @@ fn primitive_function_arglist<T: LispContext>(
     Ok(LispExp::proper_list(parts))
 }
 
+const SET_DOC: &str = "(set SYMBOL VALUE): Give the variable SYMBOL the value VALUE and \
+     return VALUE: what `setq' does, with the name evaluated. The nearest binding of SYMBOL \
+     that the caller sees changes, as `symbol-value' reads it, or else a global one is made. \
+     nil, t and keywords are constants and signal setting-constant.\n\n\
+     Example:\n\
+     (set (intern \"counter\") 1) => 1\n\
+     (let ((x 1)) (set 'x 2) x)   => 2";
+
+fn primitive_set<T: LispContext>(
+    args: &[LispExp<T>],
+    env: Arc<Env<T>>,
+    _ctx: &T,
+) -> Result<LispExp<T>, EvalError<T>> {
+    exact_arity(args, 2)?;
+    let LispExp::Symbol(name) = &args[0] else {
+        return Err(EvalError::WrongArgumentType {
+            expected: "Symbol".into(),
+            got: args[0].clone(),
+        });
+    };
+    if crate::utils::is_reserved_binding_name(name) {
+        return Err(EvalError::Signal {
+            symbol: LispExp::symbol("setting-constant".into()),
+            data: LispExp::proper_list(vec![args[0].clone()]),
+        });
+    }
+    let value = args[1].clone();
+    if let Err(unbound) = env.assign(name, value.clone()) {
+        env.bind_root_variable(name.clone(), unbound);
+    }
+    Ok(value)
+}
+
 /// Register this module's primitives and Lisp docstrings.
 pub(super) fn install<T: LispContext>(into: &Registry<T>) {
     into.function(
@@ -209,11 +282,18 @@ pub(super) fn install<T: LispContext>(into: &Registry<T>) {
     into.function("boundp", primitive_boundp, BOUNDP_DOC);
     into.function("fboundp", primitive_fboundp, FBOUNDP_DOC);
     into.function(
+        "special-form-p",
+        primitive_special_form_p,
+        SPECIAL_FORM_P_DOC,
+    );
+    into.function("macrop", primitive_macrop, MACROP_DOC);
+    into.function(
         "symbol-function",
         primitive_symbol_function,
         SYMBOL_FUNCTION_DOC,
     );
     into.function("symbol-value", primitive_symbol_value, SYMBOL_VALUE_DOC);
+    into.function("set", primitive_set, SET_DOC);
     into.function("all-functions", primitive_all_functions, ALL_FUNCTIONS_DOC);
     into.function("all-macros", primitive_all_macros, ALL_MACROS_DOC);
     into.function("all-variables", primitive_all_variables, ALL_VARIABLES_DOC);

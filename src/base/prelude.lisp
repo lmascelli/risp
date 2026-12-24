@@ -10,43 +10,51 @@
 (defmacro push (value place)
   "(push VALUE PLACE): Put VALUE in front of the list the variable PLACE holds, and return the new list.
 
-PLACE is the name of a variable, not quoted. Lists never change in place: the variable gets a new one, and whoever holds the old one still sees that.
+PLACE is the name of a variable, not quoted; anything else signals wrong-type-argument when the macro is expanded. Lists never change in place: the variable gets a new one, and whoever holds the old one still sees that.
 
 Example:
 (setq names '(\"b\" \"c\"))
 (push \"a\" names) => (\"a\" \"b\" \"c\")"
+  (unless (symbolp place)
+    (signal 'wrong-type-argument (list 'symbolp place)))
   `(setq ,place (cons ,value ,place)))
 
 (defmacro pop (place)
   "(pop PLACE): Take the first element off the list the variable PLACE holds, and return it.
 
-PLACE is the name of a variable, not quoted. An empty list stays empty and gives nil.
+PLACE is the name of a variable, not quoted; anything else signals wrong-type-argument when the macro is expanded. An empty list stays empty and gives nil.
 
 Example:
 (setq names '(\"a\" \"b\"))
 (pop names) => \"a\"
 names       => (\"b\")"
+  (unless (symbolp place)
+    (signal 'wrong-type-argument (list 'symbolp place)))
   `(prog1 (car ,place) (setq ,place (cdr ,place))))
 
 (defmacro incf (place &optional delta)
   "(incf PLACE &optional DELTA): Add DELTA, or 1, to the number the variable PLACE holds, and return the sum.
 
-PLACE is the name of a variable, not quoted.
+PLACE is the name of a variable, not quoted; anything else signals wrong-type-argument when the macro is expanded.
 
 Example:
 (setq count 1)
 (incf count)   => 2
 (incf count 5) => 7"
+  (unless (symbolp place)
+    (signal 'wrong-type-argument (list 'symbolp place)))
   `(setq ,place (+ ,place ,(or delta 1))))
 
 (defmacro decf (place &optional delta)
   "(decf PLACE &optional DELTA): Subtract DELTA, or 1, from the number the variable PLACE holds, and return the difference.
 
-PLACE is the name of a variable, not quoted.
+PLACE is the name of a variable, not quoted; anything else signals wrong-type-argument when the macro is expanded.
 
 Example:
 (setq count 3)
 (decf count) => 2"
+  (unless (symbolp place)
+    (signal 'wrong-type-argument (list 'symbolp place)))
   `(setq ,place (- ,place ,(or delta 1))))
 
 (defmacro if-let (bindings then &rest else)

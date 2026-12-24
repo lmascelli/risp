@@ -198,6 +198,7 @@ RISP-31 [P2; PARZIALE] Tenere il rifacimento della facciata nel branch dedicato
 RISP-32 [P3; PARZIALE] Ottimizzazioni soltanto dopo misure stabili
 RISP-33 [P2; RISOLTO] Contenere la crescita dell’interner dei simboli
 RISP-34 [P2; RISOLTO] API 0.2.0: ambienti chiusi, chiusure costruite, valori non esaustivi
+RISP-35 [P2; RISOLTO] I nomi di Emacs nelle primitive di base
 
 SCHEDE DETTAGLIATE
 ==============================================================================
@@ -2129,6 +2130,104 @@ Prepara la 0.2.0 di risp: Env con campi privati e parent(), Lambda
 #[non_exhaustive] con le tabelle hash di Emacs, cache delle espansioni
 dietro LispContext, sezione di migrazione nel manuale e patch di
 adattamento per rsedit.
+
+
+RISP-35 - I nomi di Emacs nelle primitive di base
+------------------------------------------------------------------------------
+Stato: RISOLTO | Priorita: P2 | Impatto: medio
+Riferimenti precedenti: verifica dei nomi di Emacs sul main f9d61cb (119 dei
+239 provati mancavano); doppioni fra risp e core/src/primitives/sequences.rs
+di rsedit
+Dipendenze: nessuna; rsedit toglie i suoi doppioni con la patch
+rsedit-nomi-emacs, da applicare dopo questa
+
+Dove
+src/base/associations.rs, inspect.rs, sequences.rs; src/eval.rs:
+SPECIAL_FORMS; src/base/list_tools.rs, seq_functions.rs, cl_sequences.rs,
+string_tools.rs (nuovi); src/base/math.rs, functions.rs, strings.rs;
+man/risp-base-index.txt; src/tests/emacs_names_tests.rs;
+doc/architettura-interprete.typ
+
+Problema ed evidenza
+Il codice scritto per Emacs si fermava su nomi che risp non aveva: cadr,
+butlast, seq-uniq, cl-remove-if, string-lines, user-error, gensym. rsedit ne
+definiva 14 per conto suo, con argomenti diversi da quelli di Emacs e da
+quelli di risp: plist-get e alist-get senza PREDICATE e TESTFN, fboundp nil
+per le forme speciali, number-sequence con passo zero.
+
+Direzione proposta
+Le funzioni pure in risp, con gli argomenti e i valori di Emacs 29, in moduli
+accanto a quelli che estendono; quelle che vogliono un buffer, un file, il
+tempo, le regex o la larghezza dei caratteri restano a rsedit. Decisioni:
+solo gensym, niente make-symbol, perche i simboli sono sempre internati; le
+funzioni cl-* con le parole chiave complete di cl-lib; i caratteri di una
+stringa come codici, come in Emacs.
+
+Criteri di completamento
+Ogni nome nuovo nell'indice; i valori dei test uguali a quelli di Emacs 29,
+salvo le differenze scritte nella docstring e nel manuale; le mutazioni
+principali colte; rsedit compila e passa i test senza i suoi doppioni.
+
+Esito
+stato: risolto
+commit applicato: in attesa; si annota dopo l'applicazione della serie
+  risp-nomi-emacs: "Emacs's arguments for plist-get, alist-get and fboundp;
+  mapconcat, delete, delq"; "Lists as Lisp written for Emacs reads them:
+  cadr, butlast, copy-tree, rassq"; "The seq- functions and cl-lib's
+  predicate functions, with their keywords"; "Strings as Emacs has them:
+  string-lines, string-version-lessp, capitalize"; "Errors, numbers and
+  symbols: user-error, random, gensym, set; DIVISOR"; "Emacs names in the
+  manual and in RISP-35".
+cambiamenti (24/12/2026): da 157 a 230 nomi. plist-get e plist-put con
+  PREDICATE, alist-get con DEFAULT REMOVE TESTFN; fboundp t per le forme
+  speciali, special-form-p e macrop; remove anche sulle stringhe, delete,
+  delq, remq, nreverse, nconc, mapconcat; number-sequence con passo zero
+  segnala args-out-of-range. list_tools: cadr cddr caar cdar car-safe
+  cdr-safe butlast nbutlast copy-sequence copy-tree flatten-tree mapcan
+  rassq rassoc assoc-default assoc-string member-ignore-case proper-list-p
+  safe-length ensure-list. seq_functions: seq-remove seq-every-p seq-count
+  seq-uniq seq-position seq-contains-p seq-take seq-drop seq-subseq
+  seq-sort seq-max seq-min seq-elt seq-length. cl_sequences: cl-remove-if
+  cl-remove-if-not cl-find-if cl-position cl-reduce cl-some cl-every.
+  string_tools: string-empty-p string-blank-p string-lines
+  string-remove-prefix string-remove-suffix string-reverse string-to-list
+  string-to-vector string-version-lessp compare-strings string-distance
+  capitalize upcase-initials string-equal string-greaterp
+  substring-no-properties. Inoltre natnump random user-error ignore always
+  set intern-soft gensym, e DIVISOR per floor, ceiling, round e truncate,
+  sul quoziente esatto. Le liste non si cambiano sul posto: delete, delq,
+  nreverse, nconc e nbutlast restituiscono una lista nuova.
+verifiche eseguite (24/12/2026, Rust 1.97.0): cargo test: 704 passati e
+  5 ignorati, doctest 4 e 2; a ogni commit della serie 674, 682, 691, 698,
+  704, 704; cargo fmt --check pulito; cargo clippy --all-targets 72 avvisi,
+  gli stessi 72 di f9d61cb; manuale compilato con typst. Confronto con
+  Emacs 29.3 (emacs -Q --batch) delle 420 coppie di emacs_names_tests.rs:
+  27 differenze; 15 sono quelle scritte nel manuale (liste distruttive 4,
+  round a meta 3 e divisione per zero 1, random 1, set su una variabile di
+  let 2, special-form-p di prog2, seq-elt con indice negativo, gensym e
+  mapconcat con un numero), 8 solo di stampa (string-lines con
+  KEEP-NEWLINES, i dati degli errori di compare-strings), 2 voci che non
+  sono forme (l'ordine di string-version-lessp) e incf e decf, che in
+  Emacs 29 sono cl-incf e cl-decf. Mutazioni (cargo test --lib
+  emacs_names): R1 12, R2 19, R3 30, R4 24, R5 29, e 15 sulle correzioni
+  di R2-R4 venute dal confronto, una non piu applicabile; tutte colte con
+  i test aggiunti, salvo 3 equivalenti: la fine della stringa in
+  string-version-lessp, mai confrontata con una cifra, e due sui limiti
+  delle cl-*, dove un intervallo con la fine prima dell'inizio e gia
+  vuoto. rsedit con la serie rsedit-nomi-emacs sopra questa: cargo test
+  --workspace 169, 2, 4684 (3 ignorati) e 6 passati, 0 falliti.
+parti rinviate: make-symbol e simboli non internati; round a meta verso il
+  pari e arith-error per la divisione per zero, come in Emacs, che
+  cambierebbero anche (round 2.5), mod e /: decisione del proprietario;
+  integerp; le macro di Emacs (cl-loop, pcase, named-let, letrec,
+  cl-case, cl-incf, with-temp-buffer, with-demoted-errors) e i prompt
+  sincroni, fuori dal piano.
+
+PROMPT BREVE (NON PIU DA ESEGUIRE)
+Aggiungi a risp le funzioni pure di Emacs che mancano, con gli argomenti e
+i valori di Emacs 29, in moduli accanto a quelli che estendono; aggiorna
+indice e manuale; poi togli da rsedit i doppioni e aggiungi le funzioni
+dell'editor (buffer, file, tempo, regex).
 
 
 APPENDICE A - MIGRAZIONE DI TUTTI GLI ID DEL VECCHIO RAPPORTO

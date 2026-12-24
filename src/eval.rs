@@ -449,6 +449,41 @@ fn pop_unless_failed<T: LispContext>(ctx: &T, step: &Result<EvalStep<T>, EvalErr
     }
 }
 
+/// The names `eval_special_form_or_call_step` handles itself: neither
+/// functions nor macros, and what `special-form-p` and `fboundp` answer t
+/// for. A test keeps this list and the index's SPECIAL FORMS the same.
+pub(crate) const SPECIAL_FORMS: [&str; 29] = [
+    "and",
+    "backquote",
+    "catch",
+    "cond",
+    "condition-case",
+    "defconst",
+    "defmacro",
+    "defun",
+    "defvar",
+    "dolist",
+    "dotimes",
+    "fiber",
+    "function",
+    "if",
+    "lambda",
+    "let",
+    "let*",
+    "or",
+    "prog1",
+    "prog2",
+    "progn",
+    "quote",
+    "setq",
+    "spawn",
+    "unless",
+    "unwind-protect",
+    "when",
+    "while",
+    "yield",
+];
+
 fn eval_special_form_or_call_step<T: LispContext>(
     head: &Arc<String>,
     form: &Arc<LispVec<T>>,

@@ -56,8 +56,13 @@ mod tests {
 
     #[test]
     fn a_place_that_is_not_a_variable_is_refused() {
+        // When the macro is expanded, before anything is evaluated.
         let error = eval_in("(setq l '((1))) (push 0 (car l))", &base());
-        assert_eq!(error, Err(EvalError::SetqSymbolRequired));
+        let Err(EvalError::Signal { symbol, data }) = error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(lisp_display(&symbol), "wrong-type-argument");
+        assert_eq!(lisp_display(&data), "(symbolp (car l))");
     }
 
     #[test]
