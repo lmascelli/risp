@@ -33,7 +33,8 @@ mod tests {
         };
         let sources = examples().into_iter().filter_map(named);
         sources
-            .map(|(name, source)| build(&name, &source, HEADER, &[]))
+            // As a file: Clang warns of a last line that does not end.
+            .map(|(name, source)| build(&name, &(source + "\n"), HEADER, &[]))
             .collect()
     }
 
