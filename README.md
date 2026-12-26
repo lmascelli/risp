@@ -2,7 +2,8 @@
 
 An embeddable Lisp interpreter written in Rust, with lexical closures,
 native primitives, cooperative fibers and optional execution metering. It
-has no dependencies, and it is the interpreter of the rsedit editor.
+is the interpreter of the rsedit editor. It has no dependencies, unless the
+feature `native-kernels` is on.
 
 ## From Rust
 
@@ -72,6 +73,33 @@ then be compiled again and loaded without leaving the program.
 guards against, and what it cannot: a module is native code, with the rights
 of the program that loads it.
 
+## Kernels
+
+A kernel is a function that declares the types of its parameters and of its
+result. It is called as any other.
+
+```lisp
+(defkernel norm ((v vector)) number
+  "(norm V): Return the length of V, a vector of numbers."
+  (let ((sum 0))
+    (dotimes (i (length v) (sqrt sum))
+      (setq sum (+ sum (* (aref v i) (aref v i)))))))
+```
+
+With the feature `native-kernels`, the first call compiles it to machine code,
+and its loops run hundreds of times faster. The results are those of the
+interpreter to the last bit, and so are the errors: a kernel that cannot be
+compiled is interpreted, and `(kernel-status 'norm)` says why.
+`man/risp-base-index.txt` lists what a kernel can use.
+
+The machine code lasts as long as the process, unless the host keeps it: Risp
+gives it to `LispContext::save_kernel`, and asks `load_kernel` for it before it
+compiles a kernel. The Lisp variable `kernel-compilation` can be `nil`, to
+interpret the kernels, or `jit`, to compile them without the host.
+
+The feature brings in [Cranelift](https://cranelift.dev), and about 5 MB of
+program. Without it kernels are interpreted.
+
 ## Limits today
 
 - Numbers are `f64`; there is no separate integer type.
@@ -116,6 +144,14 @@ cargo test
 
 The performance suites are ignored by default; `PERFORMANCE.md` gives the
 commands.
+
+With `--features native-kernels` the tests also compare kernels compiled and
+interpreted, some of them written by chance. After a change to the compiler,
+run many more, which takes about a minute:
+
+```
+cargo test --release --features native-kernels --lib -- --ignored written_by_chance
+```
 
 The tests of modules, and of the examples in their manual, use the C compiler:
 `$CC`, or else `cc` (`clang` on Windows). Without one they are skipped, except

@@ -132,18 +132,20 @@ fn primitive_mod<T: LispContext>(
     exact_arity(args, 2)?;
     let a = expect_number(&args[0])?;
     let b = expect_number(&args[1])?;
+    modulo(a, b).map(LispExp::number)
+}
+
+/// The remainder of A divided by B, with the sign of B.
+pub(crate) fn modulo<T: LispContext>(a: f64, b: f64) -> Result<f64, EvalError<T>> {
     if b == 0.0 {
-        return Err(EvalError::RuntimeMessage(
-            "Arithmetic error: division by zero".into(),
-        ));
+        return Err(arithmetic_error("division by zero"));
     }
     let r = a % b;
-    let result = if r != 0.0 && (r < 0.0) != (b < 0.0) {
-        r + b
+    if r != 0.0 && (r < 0.0) != (b < 0.0) {
+        Ok(r + b)
     } else {
-        r
-    };
-    Ok(LispExp::number(result))
+        Ok(r)
+    }
 }
 
 const N_1PLUS_DOC: &str = "(1+ NUMBER): Return NUMBER plus one.\n\n\
@@ -181,7 +183,7 @@ number_op!(primitive_abs, abs);
 
 /// The four ways of rounding to a whole number.
 #[derive(Clone, Copy)]
-enum Rounding {
+pub(crate) enum Rounding {
     Floor,
     Ceiling,
     Round,
@@ -239,18 +241,26 @@ impl Rounding {
 fn rounded<T: LispContext>(args: &[LispExp<T>], how: Rounding) -> Result<LispExp<T>, EvalError<T>> {
     arity_between(args, 1, 2)?;
     let n = expect_number(&args[0])?;
-    let value = match args.get(1) {
-        Some(divisor) if !divisor.is_nil() => {
-            let d = expect_number(divisor)?;
-            if d == 0.0 {
-                return Err(arithmetic_error("division by zero"));
-            }
-            how.of_quotient(n, d)
-        }
-        _ => how.of(n),
+    let divisor = match args.get(1) {
+        Some(divisor) if !divisor.is_nil() => Some(expect_number(divisor)?),
+        _ => None,
+    };
+    round_number(n, divisor, how).map(LispExp::number)
+}
+
+/// N, or N divided by DIVISOR, rounded HOW.
+pub(crate) fn round_number<T: LispContext>(
+    n: f64,
+    divisor: Option<f64>,
+    how: Rounding,
+) -> Result<f64, EvalError<T>> {
+    let value = match divisor {
+        Some(0.0) => return Err(arithmetic_error("division by zero")),
+        Some(d) => how.of_quotient(n, d),
+        None => how.of(n),
     };
     // Adding zero turns the -0 a small negative number gives into 0.
-    Ok(LispExp::number(value + 0.0))
+    Ok(value + 0.0)
 }
 
 /// A primitive rounding the way its name says.
@@ -404,7 +414,7 @@ fn primitive_random<T: LispContext>(
     Ok(LispExp::number(any as f64))
 }
 
-fn arithmetic_error<T: LispContext>(what: &str) -> EvalError<T> {
+pub(crate) fn arithmetic_error<T: LispContext>(what: &str) -> EvalError<T> {
     EvalError::RuntimeMessage(format!("Arithmetic error: {what}"))
 }
 
@@ -442,6 +452,11 @@ fn primitive_expt<T: LispContext>(
     exact_arity(args, 2)?;
     let base = expect_number(&args[0])?;
     let exponent = expect_number(&args[1])?;
+    power(base, exponent).map(LispExp::number)
+}
+
+/// BASE raised to the power EXPONENT.
+pub(crate) fn power<T: LispContext>(base: f64, exponent: f64) -> Result<f64, EvalError<T>> {
     let power = base.powf(exponent);
     if base.is_finite() && exponent.is_finite() && !power.is_finite() {
         return Err(arithmetic_error(if base == 0.0 {
@@ -452,7 +467,7 @@ fn primitive_expt<T: LispContext>(
             "the power is too large"
         }));
     }
-    Ok(LispExp::number(power))
+    Ok(power)
 }
 
 /// The largest magnitude the bitwise operations take: every integer up to it

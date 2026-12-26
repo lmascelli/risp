@@ -3,6 +3,8 @@
 use super::{Env, EvalError, LispContext, LispExp, is_container, take_container};
 use crate::environment::Values;
 use crate::hash_table::{SharedHashTable, Slot, table_contents};
+#[cfg(feature = "native-kernels")]
+use crate::kernel::native::Kernel;
 use crate::lispexp::intern;
 use std::collections::{HashMap, hash_map};
 use std::ops::Deref;
@@ -250,6 +252,9 @@ pub struct Lambda<T: LispContext> {
     pub env: Arc<Env<T>>,
     /// Optional Lisp docstring.
     pub doc: Option<Arc<String>>,
+    /// What compiles the closure, and its machine code, when `defkernel` made it.
+    #[cfg(feature = "native-kernels")]
+    pub(crate) kernel: Option<Arc<Kernel<T>>>,
 }
 
 impl<T: LispContext> Lambda<T> {
@@ -266,6 +271,8 @@ impl<T: LispContext> Lambda<T> {
             body,
             env,
             doc: None,
+            #[cfg(feature = "native-kernels")]
+            kernel: None,
         }
     }
 

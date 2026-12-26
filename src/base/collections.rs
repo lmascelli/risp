@@ -49,10 +49,7 @@ fn vector_index<T: LispContext>(
     if n >= 0.0 && n.fract() == 0.0 && n < items.len() as f64 {
         Ok(n as usize)
     } else {
-        Err(EvalError::Signal {
-            symbol: LispExp::symbol("args-out-of-range".into()),
-            data: LispExp::proper_list(vec![vector.clone(), index.clone()]),
-        })
+        Err(out_of_range(vec![vector.clone(), index.clone()]))
     }
 }
 
@@ -109,6 +106,17 @@ fn primitive_make_vector<T: LispContext>(
 ) -> Result<LispExp<T>, EvalError<T>> {
     exact_arity(args, 2)?;
     let count = expect_number(&args[0])?;
+    filled(count, args[1].clone(), Vec::new(), ctx).map(LispExp::vec)
+}
+
+/// A vector of COUNT elements, each INIT, in the memory of ITEMS if it is
+/// enough. A COUNT that is not finite makes the empty one, as one below zero.
+pub(crate) fn filled<T: LispContext, E: Clone>(
+    count: f64,
+    init: E,
+    mut items: Vec<E>,
+    ctx: &T,
+) -> Result<Vec<E>, EvalError<T>> {
     let count = if count.is_finite() {
         count.max(0.0) as usize
     } else {
@@ -116,12 +124,12 @@ fn primitive_make_vector<T: LispContext>(
     };
     // Charge before allocating so the budget bounds the requested size.
     charge(ctx, count)?;
-    let mut items = Vec::new();
+    items.clear();
     items.try_reserve_exact(count).map_err(|_| {
         EvalError::RuntimeMessage("make-vector: unable to allocate requested vector".into())
     })?;
-    items.resize(count, args[1].clone());
-    Ok(LispExp::vec(items))
+    items.resize(count, init);
+    Ok(items)
 }
 
 const AREF_DOC: &str = "(aref VECTOR INDEX): Return the element of VECTOR at the \

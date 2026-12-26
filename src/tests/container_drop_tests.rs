@@ -71,14 +71,8 @@ mod tests {
     }
 
     fn closure_over(scope: std::sync::Arc<crate::Env<()>>) -> LispExp<()> {
-        LispExp::lambda(crate::Lambda {
-            params: vec![],
-            optionals: vec![],
-            rest: None,
-            body: vec![LispExp::symbol("x".into())],
-            env: scope,
-            doc: None,
-        })
+        let body = vec![LispExp::symbol("x".into())];
+        LispExp::lambda(crate::Lambda::new(vec![], body, scope))
     }
 
     #[test]

@@ -5,7 +5,7 @@
 
 use crate::{
     Env, EvalError, LispContext, LispExp, Parser, VARIABLE_DOCUMENTATION, arity_between,
-    bind_lambda_args, eval, exact_arity, expand_macro, form_to_data, parse_definition,
+    bind_lambda_args, eval, exact_arity, expand_macro, form_to_data, kernel, parse_definition,
     resume_frames, some_arguments,
 };
 use std::{
@@ -79,7 +79,7 @@ macro_rules! string_op {
 
 /// A primitive folding one or more numbers down to one.
 macro_rules! fold_numbers {
-    ($name:ident, $method:ident) => {
+    ($name:ident, $function:ident) => {
         fn $name<T: LispContext>(
             args: &[LispExp<T>],
             _env: Arc<Env<T>>,
@@ -88,7 +88,7 @@ macro_rules! fold_numbers {
             some_arguments(args)?;
             let mut folded = expect_number(&args[0])?;
             for arg in &args[1..] {
-                folded = folded.$method(expect_number(arg)?);
+                folded = $function(folded, expect_number(arg)?);
             }
             Ok(LispExp::number(folded))
         }
@@ -162,7 +162,9 @@ pub fn expect_integer<T: LispContext>(exp: &LispExp<T>) -> Result<f64, EvalError
 }
 
 /// The name of a symbol argument.
-fn expect_symbol<T: LispContext>(exp: &LispExp<T>) -> Result<&Arc<String>, EvalError<T>> {
+pub(crate) fn expect_symbol<T: LispContext>(
+    exp: &LispExp<T>,
+) -> Result<&Arc<String>, EvalError<T>> {
     if let LispExp::Symbol(name) = exp {
         Ok(name)
     } else {
@@ -174,7 +176,7 @@ fn expect_symbol<T: LispContext>(exp: &LispExp<T>) -> Result<&Arc<String>, EvalE
 }
 
 /// The `args-out-of-range` condition, carrying `values` as its data.
-fn out_of_range<T: LispContext>(values: Vec<LispExp<T>>) -> EvalError<T> {
+pub(crate) fn out_of_range<T: LispContext>(values: Vec<LispExp<T>>) -> EvalError<T> {
     EvalError::Signal {
         symbol: LispExp::symbol("args-out-of-range".into()),
         data: LispExp::proper_list(values),
@@ -409,6 +411,12 @@ pub fn call_callable<T: LispContext>(
 ) -> Result<LispExp<T>, EvalError<T>> {
     match func {
         LispExp::Lambda(lambda) => {
+            #[cfg(feature = "native-kernels")]
+            if let Some(kernel) = &lambda.kernel
+                && let Some(result) = kernel::native::call(kernel, lambda, call_args, ctx)
+            {
+                return result;
+            }
             let call_frame = bind_lambda_args(lambda, call_args)?;
             if lambda.body.is_empty() {
                 return Ok(LispExp::nil());
@@ -562,7 +570,11 @@ mod string_tools;
 mod strings;
 mod symbols;
 
+#[cfg(feature = "native-kernels")]
+pub(crate) use collections::filled;
 pub(crate) use inspect::documented_call;
+#[cfg(feature = "native-kernels")]
+pub(crate) use math::{Rounding, arithmetic_error, modulo, power, round_number};
 
 /// Register native functions and their Lisp docstrings in an environment.
 ///
@@ -645,6 +657,7 @@ pub fn setup_base_env<T: LispContext>(env: Arc<Env<T>>) {
     string_tools::install(&into);
     strings::install(&into);
     symbols::install(&into);
+    kernel::install(&into);
     // After the primitives: the macros expand with some of them.
     prelude::install(&env);
 }

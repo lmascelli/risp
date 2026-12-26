@@ -29,12 +29,15 @@ mod hash_table_tests;
 mod header_tests;
 mod index_tests;
 mod json_tests;
+mod kernel_tests;
 mod lexer_tests;
 mod lexical_context;
 mod lisp_core_compliance_tests;
 mod macro_cache_tests;
 mod module_manual_tests;
 mod module_tests;
+#[cfg(feature = "native-kernels")]
+mod native_kernel_tests;
 mod nonlocal_exit_tests;
 mod parser_tests;
 mod perf;

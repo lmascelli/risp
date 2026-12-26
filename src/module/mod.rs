@@ -15,7 +15,8 @@
 //! The table is declared once, in `table.rs`: the same rows are the struct
 //! that C reads, here, and the text of the header, in `build.rs`.
 //!
-//! This directory has all the unsafe code of the library.
+//! All the unsafe code of the library is in this directory and, with the feature
+//! `native-kernels`, in `src/kernel/native/runtime.rs`.
 //!
 //! Design: `doc/architettura-interprete.typ, <moduli-c>`.
 use crate::base::documented_call;

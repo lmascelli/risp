@@ -73,19 +73,32 @@ fn primitive_ge<T: LispContext>(
     compare_chain(args, |a, b| a >= b)
 }
 
+/// The larger of A and B, or the other one when one is not a number.
+///
+/// `f64::max` is the same, but leaves open which of 0 and -0 it gives, and the
+/// answer changes with the processor. A kernel has to give the same one.
+fn larger(a: f64, b: f64) -> f64 {
+    if a > b || b.is_nan() { a } else { b }
+}
+
+/// The smaller of A and B, as [`larger`].
+fn smaller(a: f64, b: f64) -> f64 {
+    if a < b || b.is_nan() { a } else { b }
+}
+
 const MAX_DOC: &str = "(max NUMBER &rest NUMBERS): Return the largest of the \
                  arguments.\n\n\
                  Example:\n\
                  (max 1 5 3) => 5";
 
-fold_numbers!(primitive_max, max);
+fold_numbers!(primitive_max, larger);
 
 const MIN_DOC: &str = "(min NUMBER &rest NUMBERS): Return the smallest of the \
                  arguments.\n\n\
                  Example:\n\
                  (min 1 5 3) => 1";
 
-fold_numbers!(primitive_min, min);
+fold_numbers!(primitive_min, smaller);
 
 /// Register this module's primitives and Lisp docstrings.
 pub(super) fn install<T: LispContext>(into: &Registry<T>) {

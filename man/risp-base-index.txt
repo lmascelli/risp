@@ -19,7 +19,7 @@ DESCRIPTION
     documentation begins with.
     In rsedit, C-h f on a function name opens its help.
 
-    There are 230 base function names, including aliases, 7 macros and 29
+    There are 231 base function names, including aliases, 7 macros and 30
     special form names in this version. What an embedding application adds
     is not included.
 
@@ -330,6 +330,7 @@ BINDINGS, DEFINITIONS AND DOCUMENTATION
                                   or macro
         variable-doc              the documentation property of a variable
         function-arglist          a function's parameter names and markers
+        kernel-status             how a function made by defkernel runs
         all-functions             sorted names in the function namespace
         all-macros                sorted names in the macro namespace
         all-variables             sorted visible variable names
@@ -407,6 +408,8 @@ BINDING AND DEFINING
                                   initialization
         lambda                    create a lexical closure
         defun                     define a named Lisp function
+        defkernel                 define a function whose parameters and
+                                  result have types: a kernel
         defmacro                  define an expansion over unevaluated
                                   arguments
         defvar                    initialize a variable only when it is
@@ -443,6 +446,35 @@ ARGUMENTS AND VALUES
     &key.
 
     A macro and a function may have the same name; a call finds the macro.
+
+    A kernel is a function that says what it takes and what it returns:
+    (defkernel NAME ((PARAMETER TYPE)...) TYPE [DOCSTRING] BODY...), with no
+    &optional or &rest, where a TYPE is number, boolean, string or vector, a
+    vector of numbers. Anything else there is an error of the definition. It
+    is called as any other function. The types do not check its calls: with
+    other arguments, the body does with them what it can.
+
+    A Risp built with a compiler makes machine code of a kernel the first
+    time it is called, and its loops then run hundreds of times faster. The
+    results are the same, errors included. For that, the body must only
+    compute, with: numbers, t, nil and local variables; the functions on
+    numbers from + to expt but random, and their comparisons; not and null;
+    make-vector, aref, vector-set, length and string-to-vector; if, cond,
+    when, unless, and, or, progn, let, let*, setq, while and dotimes; other
+    kernels, and macros that expand to all this. An expression has one type:
+    an if that gives a number must give one in both cases. The body cannot
+    return a string, nor use the value of while.
+
+    A kernel that cannot be compiled is interpreted, as any other function,
+    and (kernel-status 'NAME) says why. A vector is copied when it is given
+    to machine code, so a loop over one belongs inside the kernel; there,
+    (setq V (vector-set V I X)) writes into V and copies nothing.
+
+    The global value of the variable kernel-compilation says what to do with
+    all kernels. With nil they are interpreted, from the next call. With jit
+    each is compiled when the program first calls it. With aot, which any
+    other value and none at all stand for, the program can also save the
+    machine code, and has it ready the next time that it runs.
 
     Numbers are f64 values. This interpreter does not have a separate
     arbitrary-precision integer type. A number is written with an

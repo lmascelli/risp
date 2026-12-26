@@ -1,10 +1,11 @@
 //! Hooks for embedding the interpreter in a host application.
-use super::{EvalError, Location, SourceMap};
+use super::{Env, EvalError, Location, SourceMap};
 use std::sync::Arc;
 
 /// Host services used during evaluation.
 ///
-/// All hooks have defaults: no fuel limit, diagnostics, or backtrace recording.
+/// All hooks have defaults: no fuel limit, diagnostics, or backtrace recording,
+/// and no machine code kept.
 /// Clones should share any host state that spawned evaluations need to access.
 pub trait LispContext: Clone + PartialEq + std::fmt::Debug + Send + Sync + 'static {
     /// Charge `amount` execution units against the host's budget.
@@ -31,6 +32,29 @@ pub trait LispContext: Clone + PartialEq + std::fmt::Debug + Send + Sync + 'stat
 
     /// Receive a diagnostic message from the interpreter. The default discards it.
     fn log_diagnostic(&self, _msg: &str) {}
+
+    /// Return the bytes that [`Self::save_kernel`] was given with `key`, by this
+    /// process or by an earlier one, or `None` if there are none.
+    ///
+    /// With the feature `native-kernels`, Risp asks for them before it compiles
+    /// a kernel, unless `kernel-compilation` is `jit` or nil. `root` is the
+    /// outermost scope, for a host that has its settings in Lisp variables.
+    ///
+    /// The bytes are machine code, and they will run. Risp finds out when they
+    /// are damaged, or made for another kernel, processor or version, and
+    /// compiles as if there were none; but it cannot know who wrote them, so
+    /// return only what nobody else could have written. The default, `None`,
+    /// leaves the code in memory.
+    fn load_kernel(&self, _root: &Env<Self>, _key: &str) -> Option<Vec<u8>> {
+        None
+    }
+
+    /// Keep `bytes`, the machine code of a kernel, for [`Self::load_kernel`].
+    ///
+    /// `key` is made of 16 hexadecimal digits, so it can name a file. A host
+    /// that cannot keep the bytes, or forgets them later, loses only the time
+    /// to compile the kernel again. The default does nothing.
+    fn save_kernel(&self, _root: &Env<Self>, _key: &str, _bytes: &[u8]) {}
 
     /// Run the cleanup forms of `unwind-protect`.
     ///

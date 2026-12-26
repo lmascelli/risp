@@ -41,6 +41,13 @@
 //! would start beyond [`LispContext::eval_stack_budget`] fails with
 //! [`EvalError::EvalDepthExceeded`].
 //!
+//! # Features
+//!
+//! - `native-kernels`: compile to machine code the functions of `defkernel`,
+//!   which declare the types of their parameters and only compute. Results and
+//!   errors are the same as without it, when they are interpreted. A host can
+//!   keep the code between runs, with [`LispContext::save_kernel`]. No other
+//!   feature gives Risp dependencies.
 mod context;
 mod environment;
 mod error;
@@ -49,6 +56,7 @@ mod expansions;
 mod fuel;
 mod hash_table;
 mod json;
+mod kernel;
 mod lispexp;
 pub mod module;
 mod parser;

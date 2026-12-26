@@ -6,3 +6,21 @@ edition = "2024"
 [features]
 # Optional test-only allocator instrumentation; run separately from timing.
 perf-alloc = []
+# Compile the functions of `defkernel` to machine code. Without it risp has no
+# dependencies.
+native-kernels = [
+    "dep:cranelift-codegen",
+    "dep:cranelift-frontend",
+    "dep:cranelift-jit",
+    "dep:cranelift-module",
+    "dep:cranelift-native",
+]
+
+# An exact version: the interface of Cranelift changes at every release, and
+# all of these have to be of the same one.
+[dependencies]
+cranelift-codegen = { version = "=0.138.2", optional = true }
+cranelift-frontend = { version = "=0.138.2", optional = true }
+cranelift-jit = { version = "=0.138.2", optional = true }
+cranelift-module = { version = "=0.138.2", optional = true }
+cranelift-native = { version = "=0.138.2", optional = true }

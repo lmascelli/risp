@@ -432,14 +432,7 @@ fn check_deep_env_chain() {
     for _ in 0..DEPTH {
         env = Env::new_child(&env);
     }
-    let closure = LispExp::lambda(Lambda {
-        params: vec![],
-        optionals: vec![],
-        rest: None,
-        body: vec![],
-        env,
-        doc: None,
-    });
+    let closure = LispExp::lambda(Lambda::new(vec![], vec![], env));
     drop_and_check_freed(closure, weak);
 }
 
@@ -451,14 +444,7 @@ fn check_deep_closure_chain() {
     for _ in 0..DEPTH {
         let scope = Env::new_child(&root);
         scope.set_variable("g".into(), previous);
-        let lambda = Arc::new(Lambda {
-            params: vec![],
-            optionals: vec![],
-            rest: None,
-            body: vec![],
-            env: scope,
-            doc: None,
-        });
+        let lambda = Arc::new(Lambda::new(vec![], vec![], scope));
         first.get_or_insert_with(|| Arc::downgrade(&lambda));
         previous = LispExp::Lambda(lambda);
     }

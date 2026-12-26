@@ -567,7 +567,8 @@ impl<T: LispContext> Env<T> {
         self.bind(Namespace::Variables, name, val);
     }
 
-    fn root(&self) -> &Env<T> {
+    /// The outermost scope that this one is in.
+    pub(crate) fn root(&self) -> &Env<T> {
         let mut env = self;
         while let Some(parent) = env.parent.as_deref() {
             env = parent;
@@ -586,6 +587,15 @@ impl<T: LispContext> Env<T> {
     /// Bind a symbol's name in the root environment.
     pub(crate) fn bind_root_variable(&self, name: Name, val: LispExp<T>) {
         self.root().bind_variable(name, val);
+    }
+
+    /// The variable that `name`, an interned name, is in the root, whatever
+    /// the scopes nearer to this one bind it to.
+    #[cfg(feature = "native-kernels")]
+    pub(crate) fn root_variable(&self, name: &Name) -> Option<LispExp<T>> {
+        self.root()
+            .table(Namespace::Variables)
+            .get(name, filter_bit(name))
     }
 
     /// Bind a function in this scope, replacing any local binding.

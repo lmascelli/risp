@@ -126,6 +126,49 @@ jobs:
           cd /d "%RUNNER_TEMP%"
           cl /nologo /LD /W4 /WX /wd4100 "/I%GITHUB_WORKSPACE%\include" "%GITHUB_WORKSPACE%\src\tests\module_tests.c"
 
+  # Con native-kernels le funzioni di defkernel diventano codice macchina, che
+  # dipende dal processore e dal sistema. In un job a parte: la prima
+  # compilazione di Cranelift dura qualche minuto.
+  kernels:
+    name: Kernel nativi (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-22.04, macos-15, windows-2022]
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+
+      - name: Check
+        if: runner.os == 'Linux'
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo check --locked --features native-kernels
+
+      - name: Test (debug)
+        run: cargo test --locked --features native-kernels
+
+      # Il codice dei kernel è lo stesso, ma lo chiama quello di Rust che gira
+      # nell'editor; e c'è il tempo per molti più kernel scritti a caso.
+      - name: Test (release)
+        if: runner.os == 'Linux'
+        run: |
+          cargo test --locked --release --features native-kernels
+          cargo test --locked --release --features native-kernels --lib -- \
+            --ignored written_by_chance
+
   lint:
     name: Lint
     runs-on: ubuntu-22.04
@@ -144,7 +187,9 @@ jobs:
       # Gli avvisi preesistenti restano visibili nel log e non fanno fallire
       # il job; lo fanno i lint che clippy nega di suo. Nessun allow globale.
       - name: Clippy
-        run: cargo clippy --locked --all-targets
+        run: |
+          cargo clippy --locked --all-targets
+          cargo clippy --locked --all-targets --features native-kernels
 
       # Il codice è formattato con rustfmt nello stile predefinito: una
       # differenza fa fallire il job. Per sistemarla basta cargo fmt.

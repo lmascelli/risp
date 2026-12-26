@@ -113,7 +113,8 @@ il rimando.
   [`utils.rs`], [Arità, grammatica dei parametri, legame degli argomenti, conversione dati → forme, mappatura errori → condizioni.],
   [`fuel.rs`], [Il meccanismo del carburante (@carburante). Non dipende da nulla e il valutatore non lo usa direttamente: serve all'host per implementare `consume_fuel`.],
   [`handshake.rs`], [`bootstrap_vm`: crea l'ambiente radice, installa le primitive e verifica che l'interprete funzioni.],
-  [`module/`], [Il confine con i moduli scritti in C, con tutto il codice `unsafe` della libreria (@moduli-c): `table.rs`, la tabella che ricevono; `mod.rs`, le loro chiamate; `loader.rs`, come si caricano e si scollegano; `loaded.rs`, che cosa tengono in comune le funzioni di un modulo; `library.rs`, le librerie del sistema. L'intestazione per C, `include/risp_module.h`, la scrive `build.rs`: stanno accanto a `src/`.],
+  [`module/`], [Il confine con i moduli scritti in C, con tutto il codice `unsafe` della libreria salvo quello dei kernel (@moduli-c, @unsafe-kernel): `table.rs`, la tabella che ricevono; `mod.rs`, le loro chiamate; `loader.rs`, come si caricano e si scollegano; `loaded.rs`, che cosa tengono in comune le funzioni di un modulo; `library.rs`, le librerie del sistema. L'intestazione per C, `include/risp_module.h`, la scrive `build.rs`: stanno accanto a `src/`.],
+  [`kernel/`], [I kernel, le funzioni con i tipi dichiarati di `defkernel` (@kernel): in `mod.rs` la loro firma e `kernel-status`; in `native/`, con la feature `native-kernels`, il loro codice macchina.],
   [`base/`], [Le 157 primitive indipendenti dall'host, in sedici moduli, e le sette macro del preludio (@primitive-base).],
   [`tests/`], [I test dell'interprete, eseguiti con il contesto `()`.],
 )
@@ -1519,6 +1520,7 @@ come chiamata in coda, la colonna `yield` se il corpo può sospendersi.
   [`let`, `let*`], [Legami in parallelo o in sequenza; `(let ())` è ammesso, `(let)` no.], [sì], [sì],
   [`defvar`, `defconst`], [`(defvar NOME [VALORE [DOC]])`; restituisce il simbolo.], [no], [---],
   [`defun`], [`(defun NOME PARAMETRI [DOC] CORPO...)`.], [---], [---],
+  [`defkernel`], [`(defkernel NOME ((PARAMETRO TIPO)...) TIPO [DOC] CORPO...)`: una `defun` con i tipi (@kernel).], [---], [---],
   [`lambda`], [Crea una chiusura sull'ambiente corrente; non registra docstring.], [---], [---],
   [`defmacro`], [Come `defun`, docstring compresa, nello spazio delle macro.], [---], [---],
   [`catch`], [`(catch TAG CORPO...)`: intercetta i `throw` con lo stesso tag.], [no], [no],
@@ -1665,6 +1667,7 @@ Le tre forme costruiscono una `Lambda` e differiscono solo in ciò che ne fanno:
 `defmacro` in quello delle macro. In tutti e tre i casi l'ambiente catturato è
 quello corrente. `defun` e `defmacro` leggono la definizione con la stessa
 funzione, `parse_definition`, che serve anche al preludio (@preludio).
+`defkernel` controlla e toglie i tipi, e poi passa di lì anche lei (@kernel).
 
 La lista dei parametri è analizzata da `parse_lambda_params`, un piccolo
 automa a quattro stati che smista i simboli in tre gruppi:
@@ -2512,6 +2515,7 @@ quota: il lavoro normale ne usa una frazione minima.
   [`add-to-list`, `append-to-list`, `remove-from-list`], [un'unità per cella e i nodi di ogni confronto, tutte pagate prima di cambiare la variabile: un budget che finisce la lascia com'era],
   [primitive sulle stringhe], [un'unità per byte delle stringhe ricevute, prima del lavoro: `concat`, `string-join` (anche i separatori), `substring`, `string=`, `string<`, `string-diff`, `upcase`, `downcase`, le tre `string-trim`, `split-string`, `string-to-number`, `intern`, `symbol-name`. le ricerche e i confronti letterali; `make-string`, `format` e `string-replace`, che possono produrre molto più di quanto ricevono, pagano i byte del risultato: `make-string` e `string-replace` prima di allocare],
   [mappe, vettori, JSON, `read` e `prin1-to-string`], [in proporzione agli elementi o alla lunghezza del testo],
+  [il codice nativo di un kernel], [un'unità ogni 16 giri o chiamate, e la memoria che prende (@kernel)],
   [primitive dell'editor], [alcune addebitano ciò che scorrono (testo, percorsi, candidati di completamento)],
 )
 
@@ -2638,6 +2642,8 @@ pub trait LispContext: Clone + PartialEq + Debug + Send + Sync + 'static {
     fn consume_fuel(&self, amount: u32) -> Result<(), EvalError<Self>> { Ok(()) }
     fn cache_macro_expansions(&self) -> bool { false }
     fn log_diagnostic(&self, msg: &str) {}
+    fn load_kernel(&self, root: &Env<Self>, key: &str) -> Option<Vec<u8>> { None }
+    fn save_kernel(&self, root: &Env<Self>, key: &str, bytes: &[u8]) {}
     fn with_unwind<R>(&self, cleanup: impl FnOnce() -> R) -> R { cleanup() }
     fn begin_thread_evaluation(&self) {}
     fn eval_stack_budget(&self) -> usize { /* 512 KiB; 1,5 MiB in debug */ }
@@ -2664,6 +2670,7 @@ esistono proprio per `spawn`.
   [`consume_fuel(n)`], [a ogni passo (`n = 1`) e dalle primitive che scorrono liste], [scala il `FuelMeter` del compartimento `Runtime`; `OutOfFuel` se non basta],
   [`cache_macro_expansions`], [a ogni chiamata di macro (@chiamate)], [risponde `true`: ogni punto di chiamata espande una volta],
   [`log_diagnostic`], [errori nei thread di `spawn`, pulizie fallite, avvisi delle primitive], [scrive nel registro dell'editor (e nel file, se è attivo)],
+  [`load_kernel`, `save_kernel`], [alla prima chiamata di un kernel, con la feature `native-kernels`: prima di compilarlo, e dopo (@kernel-salvati)], [un file per chiave, in una cartella dove può scrivere solo l'utente],
   [`with_unwind(pulizie)`], [attorno alle pulizie di `unwind-protect`, se ce ne sono], [`FuelMeter::with_unwind(100 000, pulizie)`],
   [`eval_stack_budget`], [al passo più esterno di ogni thread; `spawn` dà al thread nuovo uno stack di budget + 2 MiB], [il valore predefinito],
   [`begin_thread_evaluation`], [all'inizio di uno `spawn`], [`arm_thread()`],
@@ -2927,7 +2934,9 @@ compatibile e il comportamento dei programmi Lisp non cambia.
   [Un `match` esaustivo su `LispExp`], [Serve un ramo `_`: l'enumerazione è `#[non_exhaustive]` e ha la variante `HashTable`.], [Una variante nuova non rompe più gli host.],
 )
 
-Due aggiunte non chiedono modifiche. `LispContext::cache_macro_expansions`,
+Tre aggiunte non chiedono modifiche. `LispContext::load_kernel` e
+`save_kernel`, che non fanno niente per difetto, conservano il codice macchina
+dei kernel (@kernel-salvati). `LispContext::cache_macro_expansions`,
 falso per difetto, fa espandere ogni punto di chiamata una volta: un host la
 accende quando le sue macro dipendono solo dai loro argomenti, perché il
 contratto scritto sul metodo dice che gli effetti di un'espansione avvengono
@@ -2955,6 +2964,252 @@ La patch che porta rsedit alla 0.2.0 tocca sette punti: uno `parent()`, sei
 chiusure costruite con `Lambda::new` e la conversione dei nomi dei parametri in
 `describe-function`. Dopo che la 0.2.0 è sul main di risp, `cargo update -p
 risp` sposta il `Cargo.lock` dell'host sul commit nuovo.
+
+// ===========================================================================
+= I kernel <kernel>
+// ===========================================================================
+
+Un kernel è una funzione di calcolo che dichiara il tipo dei parametri e del
+risultato. `defkernel` la definisce come farebbe `defun`:
+
+```lisp
+(defkernel hypotenuse ((a number) (b number)) number
+  "(hypotenuse A B): Return the longest side."
+  (sqrt (+ (* a a) (* b b))))
+```
+
+I tipi sono `number`, `boolean`, `string` e `vector`, che è un vettore di soli
+numeri. Non ci sono `&optional` né `&rest`.
+
+`parse_kernel`, in `kernel/mod.rs`, controlla la firma, ne toglie i tipi e
+consegna il resto a `parse_definition`: nome, parametri, docstring e corpo
+diventano la stessa `Lambda` che farebbe `defun`, e il valutatore la lega nello
+stesso modo. Da lì in poi niente la distingue: `funcall`, `mapcar`, un alias,
+`function-doc` e la stampa la trattano come le altre.
+
+#ref-table(
+  columns: (4.1cm, 1fr),
+  header: ([Che cosa], [Quando si controlla]),
+  [La firma], [Alla definizione: il nome è un simbolo, ogni parametro è una coppia `(SIMBOLO TIPO)`, i tipi sono fra i quattro, c'è almeno una forma nel corpo. Gli errori sono quelli di `defun`; una coppia o un tipo sbagliato è `WrongArgumentType`, con il pezzo di firma che non va.],
+  [Il corpo], [Quando gira, come quello di ogni funzione: può chiamare un kernel definito più avanti.],
+  [Gli argomenti], [Mai. I tipi dicono che cosa il kernel si aspetta; con altri valori il corpo fa quello che può, e l'errore, se c'è, è quello della primitiva che li riceve.],
+)
+
+Che cosa si può scrivere in un kernel, dal punto di vista di chi lo scrive, è
+in `man/risp-base-index.txt`.
+
+== Il codice nativo
+
+Con la feature `native-kernels` un kernel diventa codice macchina, tradotto da
+Cranelift, e i cicli sui numeri vanno centinaia di volte più veloci. Senza la
+feature risp non ha dipendenze, i kernel sono interpretati e
+`(kernel-status 'nome)` risponde `(unavailable)`.
+
+#key[
+  Il codice nativo è solo un modo più veloce di arrivare allo stesso risultato.
+  Un kernel non ha effetti, quindi una chiamata che il codice non può fare non
+  ha cambiato niente: `native::call` risponde `None` e l'interprete esegue il
+  corpo da capo, fino al valore o all'errore che ci sarebbe comunque. Nessun
+  guasto del compilatore è un errore del programma Lisp.
+]
+
+La `Lambda` di un kernel ha un campo in più, `kernel`, con la firma e il
+codice. Lo guardano i tre punti da cui si chiama una chiusura, dopo aver
+valutato gli argomenti e prima di legarli: `eval_function_call_step`, la testa
+di una forma che è una chiusura, e `call_callable`. Per `funcall`, `mapcar`, un
+alias o un host non c'è quindi differenza.
+
+#canvas(height: 5.3cm)[
+  #node(1.75cm, 1.55cm, 3.1cm, 0.9cm, [`native::call`\ argomenti e stato])
+  #node(6.1cm, 1.55cm, 3.1cm, 0.9cm, [`expand.rs`\ macro, kernel usati], fill: paper)
+  #node(10.2cm, 0.8cm, 3.1cm, 0.9cm, [`file.rs`\ codice già salvato], fill: paper)
+  #node(10.2cm, 2.3cm, 3.1cm, 0.9cm, [`lower.rs`\ tipi e traduzione], fill: paper)
+  #node(14.3cm, 1.55cm, 3.1cm, 0.9cm, [`Code::load`\ memoria eseguibile], fill: paper)
+  #node(14.3cm, 3.8cm, 3.1cm, 0.9cm, [`Code::call`\ il codice gira])
+  #node(1.75cm, 4.6cm, 3.1cm, 0.9cm, [interprete\ il corpo, da capo])
+  #carrow((3.3cm, 1.55cm), (4.5cm, 1.55cm))
+  #carrow((7.65cm, 1.4cm), (8.6cm, 0.95cm))
+  #carrow((7.65cm, 1.7cm), (8.6cm, 2.15cm))
+  #carrow((11.75cm, 0.95cm), (12.7cm, 1.4cm))
+  #carrow((11.75cm, 2.15cm), (12.7cm, 1.7cm))
+  #carrow((14.3cm, 2.0cm), (14.3cm, 3.3cm))
+  #carrow((1.75cm, 2.0cm), (1.75cm, 4.1cm))
+  #carrow((3.3cm, 1.85cm), (12.7cm, 3.6cm), colour: accent)
+  #carrow((12.7cm, 4.1cm), (3.35cm, 4.6cm), dash: "dashed")
+  #note(4.6cm, 0.65cm)[solo la prima volta]
+  #note(6.6cm, 3.0cm, colour: accent)[già in memoria]
+  #note(1.95cm, 2.9cm)[rifiutato, o argomenti\ di un altro tipo]
+  #note(7.3cm, 4.55cm)[stack finito]
+]
+
+=== Quando si compila
+
+La prima volta che il kernel viene chiamato, insieme a tutti quelli che usa: il
+risultato è una `Unit`, cioè il codice, oppure il motivo per cui non c'è, e i
+nomi da cui dipende (`Use`), ognuno con la macro o il kernel che era.
+
+- *I nomi si controllano a ogni chiamata.* Ridefinire un kernel o una macro fa
+  ricompilare chi li usa; un kernel rifiutato perché ne mancava un altro si
+  riprova da solo quando l'altro arriva. I riferimenti sono `Weak`: un kernel
+  ricorsivo usa sé stesso.
+- *Un thread solo compila*, e intanto lo stato è `Busy`: gli altri
+  interpretano, e così fa lui, se una macro del corpo chiama il kernel. Nessun
+  lock è preso mentre si espande una macro, si traduce o si esegue.
+- *Un'espansione che fallisce non decide niente.* La macro ha dato un errore, o
+  è finito il carburante: il kernel resta da compilare, e l'interprete arriverà
+  allo stesso errore, se ci passa.
+- *Un rifiuto si scrive una volta* in `log_diagnostic`, e resta in
+  `kernel-status`.
+
+#ref-table(
+  columns: (3.4cm, 1fr),
+  header: ([`kernel-status`], [Che cosa vuol dire]),
+  [`(pending)`], [Da compilare: mai chiamato, o è cambiato qualcosa che usa.],
+  [`(compiled)`], [Gira come codice macchina, tradotto adesso.],
+  [`(loaded)`], [Gira come codice macchina, salvato da un'altra esecuzione.],
+  [`(refused "…")`], [Non si può compilare, e perché: gira interpretato.],
+  [`(interpreted)`], [La variabile `kernel-compilation` è `nil`.],
+  [`nil`], [Non è una funzione di `defkernel`.],
+)
+
+`kernel-compilation` si legge a ogni chiamata, sempre dalla radice: un `let`
+non la cambia. `nil` ha effetto subito, anche per ciò che è già compilato, e
+tolto `nil` il codice è ancora lì. Gli altri valori contano solo quando un
+kernel si prepara:
+
+#ref-table(
+  columns: (4.7cm, 1fr),
+  header: ([`kernel-compilation`], [Da dove viene il codice]),
+  [`aot`, nessun valore, uno sconosciuto], [Dall'host, se lo ha salvato; se no si compila, e l'host lo salva.],
+  [`jit`], [Si compila a ogni esecuzione del programma, senza chiedere niente all'host.],
+  [`nil`], [Non c'è: tutto è interpretato.],
+)
+
+=== Che cosa si compila
+
+#ref-table(
+  columns: (2.6cm, 1fr),
+  header: ([], [Forme]),
+  [Numeri], [`+ - * / mod % 1+ 1- abs min max sqrt expt floor ceiling truncate round`, `= < > <= >=`],
+  [Booleani], [`t`, `nil`, `not`, `null`; ogni altro valore è vero],
+  [Vettori], [`make-vector`, `aref`, `vector-set`, `length`, `string-to-vector`],
+  [Stringhe], [quelle degli argomenti: `length`, `string-to-vector`],
+  [Controllo], [`progn if cond when unless and or let let* setq while dotimes`; un `while` solo dove il suo valore non serve],
+  [Chiamate], [altri kernel, e macro la cui espansione usa solo ciò che è in questa tabella],
+)
+
+Il tipo di ogni espressione si conosce traducendola, e quello di una variabile
+non cambia: i rami di un `if` che dà un valore devono avere lo stesso. Il resto
+è rifiutato, con un motivo che nomina la forma. Una primitiva vale solo con il
+suo nome: se il nome è stato ridefinito prima di compilare vale la nuova
+definizione, e un alias di una primitiva è rifiutato.
+
+=== La traduzione
+
+`expand.rs` parte dal kernel, espande le macro come farebbe il valutatore,
+nell'ambiente di ciascuno, e aggiunge all'unità i kernel che trova.
+`lower.rs` fa di ogni corpo una funzione, in un passaggio solo: controlla i
+tipi e scrive le istruzioni. Lavora in un thread con uno stack suo, perché al
+chiamante può essergliene rimasto poco.
+
+*Un vettore si scrive sul posto.* In Lisp `vector-set` restituisce una copia, e
+tradotto così un ciclo che riempie un vettore costerebbe il quadrato. Ogni
+variabile che tiene un vettore ha invece un posto (`Place`), e così ogni vettore
+che nasce da un'espressione; a un'espressione si dice dove lasciare il suo
+valore (`Goal`). `(setq v (vector-set v i x))` scrive perciò dentro `v`. Da un
+posto a un altro un vettore si copia; se nessuna variabile lo tiene più, i due
+posti si scambiano e basta. Un argomento è una copia di quello di Lisp, e non
+si scrive mai in uno che il chiamante può rileggere.
+
+*Una chiamata in coda a sé stesso è un salto*, finché i vettori restano gli
+stessi. Le altre chiamate usano lo stack: all'ingresso ogni kernel guarda se è
+arrivato al limite del valutatore (`eval_stack_budget`), e allora la chiamata di
+Lisp torna tutta all'interprete, che ha l'ultima parola. Due kernel che si
+chiamano a vicenda in coda non hanno quindi un limite neanche qui, mentre una
+ricorsione vera dà `EvalDepthExceeded`, solo più in profondità.
+
+*Nel codice non ci sono indirizzi.* Riceve un `Runtime`, che ha tutto ciò che
+gli serve: le funzioni di risp da richiamare, la tabella dei kernel dell'unità,
+il limite dello stack. Un errore si scrive lì, e ogni kernel ritorna a chi lo
+ha chiamato: nessuno srotolamento attraversa il codice.
+
+*I risultati sono uguali all'ultimo bit.* Dove l'istruzione del processore e la
+primitiva non fanno la stessa cosa (`mod`, `expt`, `round`) il codice chiama la
+funzione che usa la primitiva; `min` e `max` seguono la sua regola su `NaN` e
+sullo zero negativo.
+
+=== Il codice salvato <kernel-salvati>
+
+risp non tocca file. Dopo aver espanso le macro, `make_code` chiede il codice
+all'host con `load_kernel`; se non c'è, lo compila e glielo dà con
+`save_kernel`. Per un kernel piccolo leggerlo da un file costa qualche
+centesimo di millisecondo, tradurlo da mezzo a due.
+
+*Un file vale solo per ciò da cui dipende*, e quello è scritto nella sua
+identità, un testo che sta anche nel file e si confronta per intero:
+
+- la versione di risp e di Cranelift, e un hash dei sorgenti di `lower.rs` e
+  `runtime.rs`: cambiare il traduttore basta a non usare più i file di prima;
+- il processore, con le istruzioni che ha, e le opzioni di Cranelift;
+- ogni kernel dell'unità: la firma, il corpo già espanso, quale kernel è ogni
+  nome che chiama. Le variabili sono numeri: il loro nome non conta, e
+  `gensym` ne dà uno diverso a ogni esecuzione.
+
+La chiave che l'host riceve è un hash dell'identità, buona per il nome di un
+file. Ridefinire un kernel cambia quindi la chiave, e non serve decidere
+quando un file è vecchio: nessuno lo chiede più. Un kernel con un numero che
+non si può scrivere, come l'infinito dato da una macro, si compila ogni volta.
+
+*Un file rovinato è come se non ci fosse.* La lettura controlla l'hash in
+fondo, l'identità, e ogni lunghezza prima di usarla; se qualcosa non torna, il
+kernel si compila e il file si riscrive. Non è una difesa da chi vuole
+ingannarla: ciò che sta in quei file viene eseguito, quindi l'host deve
+tenerli dove nessun altro può scrivere.
+
+=== Il carburante
+
+Il codice paga molto meno dell'interprete, più o meno in proporzione al tempo,
+e resta impossibile girare o allocare senza fine:
+
+- un'unità ogni 16 giri di un ciclo o chiamate; si pagano ogni 1024, ed entro
+  allora si vede anche un'interruzione che l'host dà da `consume_fuel`;
+- un'unità per ogni elemento di memoria nuova, prima di allocarla, e per ogni
+  elemento di un vettore restituito a Lisp;
+- un'unità ogni 64 elementi copiati, e ogni 16 byte di testo letti.
+
+=== Il codice `unsafe` <unsafe-kernel>
+
+Sta tutto in `kernel/native/runtime.rs`, che ne scrive le regole all'inizio. Il
+codice macchina conosce la forma di due strutture `#[repr(C)]`, `Runtime` e
+`Buffer`, che `lower.rs` legge con `offset_of!`; un panico di risp o dell'host,
+chiamati dal codice, si ferma in `help` e diventa un errore. La memoria
+eseguibile si libera con l'ultimo riferimento al codice: chi lo esegue ne ha
+uno, quindi un kernel si può ridefinire mentre gira.
+
+=== Che cosa cambia
+
+Oltre alla velocità, cinque cose distinguono un kernel compilato da uno
+interpretato:
+
+- consuma meno carburante, e può arrivare più in profondità;
+- il backtrace di un errore ha il kernel chiamato da Lisp, non quelli che lui
+  ha chiamato;
+- le macro del corpo si espandono una volta, quando si compila;
+- ridefinire una primitiva dopo la compilazione non ha effetto;
+- un vettore passato come argomento si copia a ogni chiamata: conviene che il
+  ciclo stia dentro il kernel.
+
+=== Le scelte
+
+#ref-table(
+  columns: (4.1cm, 1fr, 1fr),
+  header: ([Scelta], [Perché], [Che cosa è stato scartato]),
+  [Cranelift, con la versione esatta], [È scritto in Rust, sta nell'eseguibile e traduce un kernel in meno di un millisecondo. La sua interfaccia cambia a ogni versione, e i cinque crate devono essere della stessa.], [LLVM: ottimizza di più, ma è una libreria C++ di decine di megabyte. Un compilatore esterno: chi usa l'editor non ne ha uno.],
+  [Tipi dichiarati], [Il codice si decide una volta sola, e si sa subito perché un kernel non si compila.], [Dedurre i tipi mentre il programma gira: codice da buttare e rifare a ogni sorpresa.],
+  [Rifare tutto da capo], [Un kernel non ha effetti: non c'è uno stato a metà da ricostruire.], [Passare all'interprete nel punto raggiunto.],
+  [Un file per unità, scelto da un hash di tutto ciò da cui dipende], [Non c'è niente da invalidare, e ogni unità si legge da sola: quella che ne usa un'altra ne ha una copia.], [Un file per kernel, da ricollegare agli altri, o uno per plugin, da rifare a ogni modifica.],
+  [Un campo della `Lambda`], [L'interprete può sempre prendere il posto del codice, anche per una ricorsione in coda.], [Una `LispExp::Native`: il ritorno all'interprete passerebbe da `call_callable`, e centomila chiamate in coda finirebbero lo stack.],
+)
 
 // ===========================================================================
 = Le primitive di base <primitive-base>
@@ -3011,6 +3266,7 @@ impl<'a, T: LispContext> Registry<'a, T> {
   [`string_tools`], [16], [`string-empty-p`, `string-blank-p`, `string-lines`, `string-remove-prefix`, `string-remove-suffix`, `string-reverse`, `string-to-list`, `string-to-vector`, `string-version-lessp`, `compare-strings`, `string-distance`, `capitalize`, `upcase-initials`, `string-equal`, `string-greaterp`, `substring-no-properties`],
   [`strings`], [24], [`make-string`, `concat`, `string-join`, `string=`, `string<`, `string-diff`, `substring`, `string-prefix-p`, `string-suffix-p`, `string-search`, `string-replace`, `upcase`, `downcase`, `string-trim`, `string-trim-left`, `string-trim-right`, `format`, `number-to-string`, `string-to-number`, `symbol-name`, `intern`, `intern-soft`, `gensym`, `split-string`],
   [`symbols`], [2], [`put`, `get`],
+  [`kernel`, accanto a `base/`], [1], [`kernel-status` (@kernel)],
 )
 
 Un host registra le sue primitive con gli stessi strumenti: il modulo pubblico
@@ -3194,6 +3450,7 @@ codice da Emacs deve conoscerle.
   [Espressioni regolari], [Sintassi del crate `regex` di Rust (`(...)`), senza lookaround.], [Sintassi Emacs (`\(...\)`).],
   [Macro], [`gensym` dà simboli internati, con un nome che nessuno usa ancora, e niente `make-symbol`; la docstring si legge con `function-doc`, che cerca fra le macro un nome che non è una funzione; espanse a ogni valutazione, salvo che l'ospite chieda la cache (`cache_macro_expansions`).], [`gensym` e `make-symbol` danno simboli non internati, docstring, espansione memorizzata dal compilatore.],
   [`yield`, `fiber`, `spawn`, atomi], [Presenti (@fiber, @thread).], [Assenti.],
+  [`defkernel`], [Una funzione con i tipi dichiarati (@kernel).], [Assente.],
   [`read`], [Solo da una stringa, che deve contenere un solo valore.], [Anche da buffer e marcatori; ignora ciò che segue il primo valore.],
   [JSON], [`false` e `null` sono i simboli `false` e `null`; `nil`, le liste e gli altri simboli non si scrivono; le chiavi escono ordinate.], [`:false` e `:null` per difetto, scelti con `:false-object` e `:null-object`; `nil` si scrive come `{}`; liste associative e plist diventano oggetti.],
   [`prin1-to-string`], [Rifiuta funzioni, atomi, fiber, infiniti, NaN e simboli che non si rileggono, segnalando `wrong-type-argument`.], [Scrive `#<...>` e non fallisce; i simboli si scrivono con `\` davanti ai caratteri speciali.],
@@ -3286,6 +3543,8 @@ le misure di tempo, carburante e allocazioni, separate dai test ordinari.
   [`module_manual_tests.rs`], [gli esempi di `man/risp-modules.txt`, compilati ed eseguiti; il suo elenco delle funzioni uguale all'intestazione],
   [`header_tests.rs`], [la copia in `include/` uguale all'intestazione di questa versione],
   [`vector_map_tests.rs`], [primitive di vettori e mappe, copie, ordine delle chiavi, carburante],
+  [`kernel_tests.rs`], [la firma di `defkernel` e il significato di ciò che un kernel può usare],
+  [`native_kernel_tests.rs`], [con la feature `native-kernels`: codice nativo e interprete danno lo stesso risultato, anche per kernel scritti a caso, compilati e poi riletti; quando si compila, i rifiuti, il carburante, lo stack, i file rovinati],
 )
 
 // ===========================================================================
@@ -3297,6 +3556,8 @@ le misure di tempo, carburante e allocazioni, separate dai test ordinari.
 / Forma: una lista di codice (`LispExp::Form`), letta dal lettore e smistata dal valutatore.
 / Dato: un valore, in particolare una lista di `Cons`.
 / Primitiva: una funzione scritta in Rust e registrata in un `Env`.
+/ Kernel: una funzione definita da `defkernel`, con i tipi dei parametri e del risultato; può diventare codice macchina.
+/ Unità: un kernel con tutti quelli che usa, compilati insieme.
 / Forma speciale: un costrutto riconosciuto per nome dal valutatore, i cui argomenti non sono valutati in anticipo.
 / Istruzione: una forma di un corpo il cui valore viene scartato; l'unico punto, insieme alle chiamate in coda, in cui una fiber può sospendersi.
 / Posizione di coda: una forma il cui valore è il valore della forma che la contiene; valutata dal trampolino senza far crescere lo stack.
@@ -3319,6 +3580,8 @@ controlla le sezioni che descrivono la parte modificata:
 - nuovo metodo di `LispContext` → @contratto;
 - nuova funzione per i moduli in C → @moduli-c, se cambia una regola, e
   `man/risp-modules.txt`, che è scritto per chi li usa;
+- nuova forma o primitiva che i kernel possono usare → @kernel, e
+  `man/risp-base-index.txt`;
 - nuovo stato per thread → @thread;
 - comportamento allineato o reso diverso da Emacs → @differenze;
 - difetto corretto → aggiorna la descrizione e togli il rimando, poi

@@ -200,6 +200,7 @@ RISP-33 [P2; RISOLTO] Contenere la crescita dell’interner dei simboli
 RISP-34 [P2; RISOLTO] API 0.2.0: ambienti chiusi, chiusure costruite, valori non esaustivi
 RISP-35 [P2; RISOLTO] I nomi di Emacs nelle primitive di base
 RISP-36 [P2; RISOLTO] Caricare e scollegare i moduli in C
+RISP-37 [P2; RISOLTO] Funzioni di calcolo compilate in codice macchina
 
 SCHEDE DETTAGLIATE
 ==============================================================================
@@ -2298,6 +2299,83 @@ PROMPT BREVE (NON PIU DA ESEGUIRE)
 Dai a risp base la capacita di caricare e scollegare moduli in C, solo se
 l'host lo permette e solo dalle sue cartelle; genera l'intestazione in
 build.rs; scrivi man/risp-modules.txt con esempi provati dai test.
+
+
+RISP-37 - Funzioni di calcolo compilate in codice macchina
+------------------------------------------------------------------------------
+Stato: RISOLTO | Priorita: P2 | Impatto: medio
+Riferimenti precedenti: piano-kernel-nativi.md, con le misure del prototipo
+Dipendenze: nessuna; rsedit deve accendere la feature native-kernels e dire
+dove sta il codice salvato
+
+Dove
+Cargo.toml: feature native-kernels e cinque crate opzionali; src/kernel/
+(nuova): mod.rs, e in native/ mod.rs, expand.rs, lower.rs, runtime.rs,
+file.rs; src/eval.rs: defkernel, native_step, stack_limit; src/base/mod.rs:
+call_callable; src/types.rs: Lambda::kernel; src/context.rs: load_kernel,
+save_kernel; src/environment.rs: root_variable; src/base/math.rs,
+comparisons.rs, collections.rs: le funzioni che il codice macchina chiama;
+src/tests/kernel_tests.rs, native_kernel_tests.rs; .github/workflows/ci.yml;
+doc/architettura-interprete.typ, <kernel>
+
+Problema ed evidenza
+Un ciclo sui numeri scritto in Lisp costa centinaia di volte quello che
+costa in codice macchina: la distanza fra due testi di 300 e 280 caratteri
+prende 427 ms. Un plugin che calcola doveva portarsi un modulo in C, da
+compilare per ogni sistema.
+
+Direzione proposta
+Il plugin marca le funzioni di calcolo con defkernel e ne dichiara i tipi.
+Cranelift, opzionale, le traduce alla prima chiamata insieme ai kernel che
+usano. Il codice macchina e solo un'ottimizzazione: un kernel non ha effetti,
+quindi cio che il codice non sa fare lo rifa da capo l'interprete, con lo
+stesso valore o lo stesso errore. kernel-compilation, letta a ogni chiamata,
+decide fra nil, jit e aot; in aot l'host conserva il codice da
+un'esecuzione all'altra.
+
+Criteri di completamento
+Codice macchina e interprete danno lo stesso risultato, errori compresi,
+anche per kernel scritti a caso; un kernel che non si compila dice perche e
+gira interpretato; un file di codice rovinato, o di un altro kernel, si rifa;
+senza la feature risp non ha dipendenze e non rallenta; la CI passa su Linux,
+macOS e Windows.
+
+Esito
+stato: risolto
+commit applicato: in attesa; si annota dopo l'applicazione della serie
+  risp-kernel-nativi: "defkernel: functions with typed parameters",
+  "defkernel: machine code with the feature native-kernels" e "defkernel:
+  machine code kept by the host".
+cambiamenti (26/12/2026): defkernel, forma speciale, e kernel-status, nelle
+  due build; feature native-kernels con Cranelift 0.138.2;
+  LispContext::load_kernel e save_kernel. min e max seguono la stessa regola
+  su NaN e sugli zeri con ogni processore: su x86-64 e quella di prima.
+verifiche eseguite (26/12/2026, Rust 1.99.0, Linux x86-64): cargo test con la
+  feature 786 passati, 0 falliti, 6 ignorati, doctest 5 e 2; senza 758, 0 e
+  5, doctest 5 e 2 (prima 738); gli stessi in release; 20.000 programmi di tre
+  kernel scritti a caso, un quarto con tipi sbagliati, uguali interpretati,
+  compilati e riletti dal file; cargo check con -D warnings nelle due build;
+  clippy 73 avvisi nelle due build, gli stessi di 3ad9e26; cargo tree vuoto
+  senza la feature; Valgrind sui test in release: nessun accesso non valido;
+  32 difetti messi apposta nei file di src/kernel/native, tutti trovati dai
+  test. Tempi: mandel-sum da 535 a 0,73 ms, edit-distance da 427 a 0,64,
+  smooth da 349 a 0,51, fibo 20 da 17 a 0,05; una chiamata minima 185 ns
+  contro 305; compilare un'unita 0,66 ms in media, rileggerla da un file
+  0,03. Le istruzioni eseguite dal codice Lisp normale non aumentano.
+  L'eseguibile cresce di 5 MB.
+  Tutti i test passano anche per Windows (x86_64-pc-windows-gnu) in wine;
+  quelli dei kernel per ARM a 64 bit in qemu e in un eseguibile statico con
+  musl. Da fare: la CI, che non e ancora girata, e che e la prima prova su
+  macOS.
+parti rinviate: stringhe come risultato e mappe; un vettore si copia a ogni
+  chiamata del kernel; una compilazione non si interrompe, e per questo un
+  kernel ha al massimo 2000 forme.
+
+PROMPT BREVE (NON PIU DA ESEGUIRE)
+Dai a risp defkernel, una defun con i tipi dei parametri e del risultato, e
+con la feature native-kernels compilala con Cranelift alla prima chiamata;
+in ogni dubbio torna all'interprete. L'host conserva il codice compilato con
+load_kernel e save_kernel.
 
 
 APPENDICE A - MIGRAZIONE DI TUTTI GLI ID DEL VECCHIO RAPPORTO
