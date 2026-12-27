@@ -24,7 +24,7 @@ pub trait LispContext: Clone + PartialEq + std::fmt::Debug + Send + Sync + 'stat
     /// global state is not redone when that state changes. A form built at
     /// run time, as `eval` of a list does, is a new call site. Each thread
     /// keeps its own expansions, so a call site that two threads evaluate
-    /// expands once in each. The default, false, expands at every
+    /// expands once in each at most. The default, false, expands at every
     /// evaluation and costs nothing.
     fn cache_macro_expansions(&self) -> bool {
         false
@@ -86,6 +86,22 @@ pub trait LispContext: Clone + PartialEq + std::fmt::Debug + Send + Sync + 'stat
     /// in debug, fits a 1 MiB stack in release and a 2 MiB stack in debug.
     fn eval_stack_budget(&self) -> usize {
         crate::eval::DEFAULT_EVAL_STACK_BUDGET
+    }
+
+    /// Whether closures that are called often are resolved ahead of their
+    /// calls, which makes them run several times faster; true by default.
+    ///
+    /// Nothing else changes: values, errors, call frames and fuel are those of
+    /// the interpreter, except that copies made by `aset` can differ by one and
+    /// that expressions nested very deeply can take less stack. A primitive
+    /// that calls [`crate::Env::set_variable`] on the scope of its caller, with
+    /// the name of a variable of an outer `let` of the same function, assigns
+    /// that variable. A host that answers false has every form interpreted
+    /// at every call, for instance to find out whether that is really so. It
+    /// is asked at each call. Closures are always interpreted for a host with
+    /// a [`Self::source_map`], which is told where each failure is.
+    fn prepares_closures(&self) -> bool {
+        true
     }
 
     /// How many containers and prefixes may be open at once in text read by

@@ -1,4 +1,5 @@
 #[cfg(test)]
+mod aset_tests;
 mod tests {
     impl crate::LispContext for () {
         fn consume_fuel(&self, _amount: u32) -> Result<(), crate::EvalError<()>> {
@@ -42,6 +43,7 @@ mod nonlocal_exit_tests;
 mod parser_tests;
 mod perf;
 mod prelude_tests;
+mod prepared_tests;
 mod primitive_library_tests;
 mod printing_tests;
 mod read_print_tests;

@@ -8,6 +8,7 @@ use super::lower::Source;
 use super::{Use, kernel_named};
 use crate::environment::Name;
 use crate::eval::{EvalDepthGuard, SPECIAL_FORMS};
+use crate::utils::is_reserved_binding_name;
 use crate::{Env, Lambda, LispContext, LispExp, data_to_form, expand_macro, form_to_data};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -124,6 +125,28 @@ fn too_large() -> Stop {
     Stop::Refused("it is too large, or too deep".into())
 }
 
+/// `(aset VECTOR INDEX VALUE)` in the forms that `lower.rs` knows, for which it
+/// writes into the vector too. The reader makes no names like these.
+fn assignment<T: LispContext>(vector: &Name, index: &LispExp<T>, value: &LispExp<T>) -> LispExp<T> {
+    let symbol = |name: &str| LispExp::symbol(name.into());
+    let (at, new) = (symbol(" index"), symbol(" value"));
+    let vector = LispExp::Symbol(vector.clone());
+    let binding =
+        |name: &LispExp<T>, value: &LispExp<T>| LispExp::form(vec![name.clone(), value.clone()]);
+    let changed = vec![
+        symbol("vector-set"),
+        vector.clone(),
+        at.clone(),
+        new.clone(),
+    ];
+    LispExp::form(vec![
+        symbol("let*"),
+        LispExp::form(vec![binding(&at, index), binding(&new, value)]),
+        LispExp::form(vec![symbol("setq"), vector, LispExp::form(changed)]),
+        new,
+    ])
+}
+
 impl<T: LispContext> Body<'_, '_, T> {
     /// E, which is code, with the macros expanded.
     fn expand(&mut self, e: &LispExp<T>, depth: usize) -> Result<LispExp<T>, Stop> {
@@ -169,6 +192,11 @@ impl<T: LispContext> Body<'_, '_, T> {
                     parts.push(pair[0].clone());
                     self.all(&pair[1..], depth, &mut parts)?;
                 }
+            }
+            ("aset", [LispExp::Symbol(vector), index, value])
+                if !is_reserved_binding_name(vector) =>
+            {
+                return self.expand(&assignment(vector, index, value), depth + 1);
             }
             ("if" | "when" | "unless" | "and" | "or" | "progn" | "while", _)
             | ("let" | "let*" | "dotimes", _) => self.all(args, depth, &mut parts)?,

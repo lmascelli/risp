@@ -19,6 +19,7 @@ macro_rules! nil {
         LispExp::nil()
     };
 }
+use crate::prepared;
 use crate::{LispPrimitive, SharedAtom, SharedHashTable};
 
 // Generate function items because primitives are registered as bare function pointers.
@@ -417,6 +418,9 @@ pub fn call_callable<T: LispContext>(
             {
                 return result;
             }
+            if let Some(result) = prepared::call(lambda, call_args, ctx) {
+                return result;
+            }
             let call_frame = bind_lambda_args(lambda, call_args)?;
             if lambda.body.is_empty() {
                 return Ok(LispExp::nil());
@@ -550,6 +554,7 @@ fn compare_chain<T: LispContext>(
 // Submodules must follow the macros they use because `macro_rules!` has textual scope.
 mod associations;
 mod atoms;
+mod characters;
 mod cl_sequences;
 mod collections;
 mod comparisons;
@@ -572,9 +577,11 @@ mod symbols;
 
 #[cfg(feature = "native-kernels")]
 pub(crate) use collections::filled;
+pub(crate) use comparisons::{larger, smaller};
 pub(crate) use inspect::documented_call;
 #[cfg(feature = "native-kernels")]
 pub(crate) use math::{Rounding, arithmetic_error, modulo, power, round_number};
+pub(crate) use predicates::is_eq;
 
 /// Register native functions and their Lisp docstrings in an environment.
 ///
@@ -658,6 +665,7 @@ pub fn setup_base_env<T: LispContext>(env: Arc<Env<T>>) {
     strings::install(&into);
     symbols::install(&into);
     kernel::install(&into);
+    prepared::know_primitives(&env);
     // After the primitives: the macros expand with some of them.
     prelude::install(&env);
 }

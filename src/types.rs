@@ -6,6 +6,7 @@ use crate::hash_table::{SharedHashTable, Slot, table_contents};
 #[cfg(feature = "native-kernels")]
 use crate::kernel::native::Kernel;
 use crate::lispexp::intern;
+use crate::prepared::Prepared;
 use std::collections::{HashMap, hash_map};
 use std::ops::Deref;
 use std::sync::{Arc, PoisonError, RwLock};
@@ -67,8 +68,13 @@ enum Cursor<T: LispContext> {
     Closure(vec::IntoIter<LispExp<T>>, Option<Arc<Env<T>>>),
     /// A released hash table: each key, then its value.
     Table(vec::IntoIter<Slot<T>>, Option<LispExp<T>>),
-    /// A released scope: variables, functions and macros, then its parent.
-    Scope([Values<T>; 3], Option<Arc<Env<T>>>),
+    /// A released scope: variables, functions and macros, then its parent and
+    /// the others that it refers to.
+    Scope(
+        [Values<T>; 3],
+        Option<Arc<Env<T>>>,
+        vec::IntoIter<Arc<Env<T>>>,
+    ),
 }
 
 /// A child handed to the drain: a value, or a scope reached from a closure
@@ -86,8 +92,8 @@ impl<T: LispContext> Cursor<T> {
             Self::Entries(values) => values.len() != 0,
             Self::Closure(body, env) => body.len() != 0 || env.is_some(),
             Self::Table(slots, value) => slots.len() != 0 || value.is_some(),
-            Self::Scope(tables, parent) => {
-                tables.iter().any(|table| table.len() != 0) || parent.is_some()
+            Self::Scope(tables, parent, others) => {
+                tables.iter().any(|table| table.len() != 0) || parent.is_some() || others.len() != 0
             }
         }
     }
@@ -114,10 +120,15 @@ impl<T: LispContext> Cursor<T> {
                     Some(value) => Some(value),
                     None => return env.take().map(Owned::Scope),
                 },
-                Self::Scope(tables, parent) => match tables.iter_mut().find_map(Iterator::next) {
-                    Some(value) => Some(value),
-                    None => return parent.take().map(Owned::Scope),
-                },
+                Self::Scope(tables, parent, others) => {
+                    match tables.iter_mut().find_map(Iterator::next) {
+                        Some(value) => Some(value),
+                        None => {
+                            let scope = parent.take().or_else(|| others.next());
+                            return scope.map(Owned::Scope);
+                        }
+                    }
+                }
             }?;
             if is_container(&value) {
                 return Some(Owned::Value(value));
@@ -129,8 +140,8 @@ impl<T: LispContext> Cursor<T> {
 
 /// Move a scope's bindings and parent into a cursor, leaving it empty.
 fn scope_parts<T: LispContext>(env: &mut Env<T>) -> Cursor<T> {
-    let (tables, parent) = env.take_parts();
-    Cursor::Scope(tables, parent)
+    let (tables, parent, others) = env.take_parts();
+    Cursor::Scope(tables, parent, others.into_iter())
 }
 
 /// The value of an atom that has no other owner, if it may own further values.
@@ -255,6 +266,9 @@ pub struct Lambda<T: LispContext> {
     /// What compiles the closure, and its machine code, when `defkernel` made it.
     #[cfg(feature = "native-kernels")]
     pub(crate) kernel: Option<Arc<Kernel<T>>>,
+    /// Its body, resolved, once it is called often. A clone starts without:
+    /// its fields can be changed.
+    pub(crate) prepared: Prepared<T>,
 }
 
 impl<T: LispContext> Lambda<T> {
@@ -273,6 +287,7 @@ impl<T: LispContext> Lambda<T> {
             doc: None,
             #[cfg(feature = "native-kernels")]
             kernel: None,
+            prepared: Prepared::default(),
         }
     }
 

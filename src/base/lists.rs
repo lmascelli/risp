@@ -382,7 +382,12 @@ fn primitive_length<T: LispContext>(
             return Ok(LispExp::number(cells as f64));
         }
         LispExp::Vector(v) => v.len(),
-        LispExp::String(s) => s.chars().count(),
+        LispExp::String(s) => {
+            let (count, read) = characters::count(s);
+            // Known, if nothing was read.
+            charge(ctx, count.min(read))?;
+            return Ok(LispExp::number(count as f64));
+        }
         other if other.is_nil() => 0,
         other => {
             return Err(EvalError::WrongArgumentType {
@@ -614,11 +619,11 @@ fn primitive_elt<T: LispContext>(
     match &args[0] {
         LispExp::Cons(_) => charged_nth(&args[0], n, ctx),
         LispExp::Vector(v) => Ok(v.get(n).cloned().unwrap_or_else(LispExp::nil)),
-        LispExp::String(s) => Ok(s
-            .chars()
-            .nth(n)
-            .map(|c| LispExp::string(c.to_string()))
-            .unwrap_or_else(LispExp::nil)),
+        LispExp::String(s) => {
+            let (found, read) = characters::character(s, n);
+            charge(ctx, read)?;
+            Ok(found.map_or_else(LispExp::nil, |c| LispExp::string(c.to_string())))
+        }
         other if other.is_nil() => Ok(LispExp::nil()),
         other => Err(EvalError::WrongArgumentType {
             expected: "Sequence".into(),

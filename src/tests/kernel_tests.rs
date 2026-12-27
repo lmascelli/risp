@@ -514,6 +514,10 @@ mod tests {
              (defkernel squares ((n number)) vector
                (let ((v (make-vector n 0)))
                  (dotimes (i n v) (setq v (vector-set v i (* i i))))))
+             (defkernel cubes ((n number)) vector
+               (let ((v (make-vector n 0))) (dotimes (i n v) (aset v i (* i i i)))))
+             (defkernel new-value ((v vector) (i number)) number
+               (+ (aset v i (aset v 0 (+ i 5))) (* 100 (aref v 0)) (* 1000 (aref v i))))
              (defkernel shared ((v vector)) number
                (let ((w v)) (setq w (vector-set w 0 5)) (+ (* 10 (aref v 0)) (aref w 0))))
              (defkernel first-as-it-was ((v vector)) number
@@ -537,6 +541,9 @@ mod tests {
                 ("(size [4 5 6])", "3"),
                 ("(kept [1 2])", "101"),
                 ("(squares 5)", "[0 1 4 9 16]"),
+                ("(cubes 4)", "[0 1 8 27]"),
+                ("(let ((v [1 2])) (list (new-value v 1) v))", "(6606 [1 2])"),
+                ("(new-value [1 2] 2)", "(args-out-of-range [7 2] 2)"),
                 ("(shared [1 2])", "15"),
                 ("(first-as-it-was [1 2])", "17"),
             ],

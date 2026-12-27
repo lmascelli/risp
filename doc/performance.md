@@ -43,6 +43,10 @@ count, not a time: the deepest `(perf-deep N)` that returns, found by
 doubling N and then bisecting. It changes only with the depth guard or the
 evaluator's use of the stack.
 
+Closures are measured prepared, as programs run them: the warm-up calls them
+often enough. Forms evaluated outside a closure are always interpreted. A host
+whose `prepares_closures` answers false measures the interpreter alone.
+
 ## Apply the same suite to A and B
 
 Use the same compiler, target, features and optimization settings, on the same

@@ -2,6 +2,7 @@
 
 use super::{LispContext, LispExp};
 use crate::lispexp::{canonical, find_interned, intern, is_interned};
+use crate::prepared::{self, Found, Frame};
 use std::{
     collections::{HashMap, hash_map},
     hash::{BuildHasherDefault, Hasher},
@@ -69,35 +70,66 @@ enum Entries<T: LispContext> {
     /// name kept with the value holds the allocation, so its address
     /// cannot be reused while the binding exists.
     Many(HashMap<usize, (Name, LispExp<T>), BuildHasherDefault<AddressHasher>>),
+    /// The variables of a prepared closure while it runs: a view on its slots.
+    Frame(Box<Frame<T>>),
+    /// The functions or the macros of a scope with a frame that something
+    /// keeps: its own, and those of the scopes that it is linked to.
+    Linked(Vec<(Name, LispExp<T>)>, Vec<Arc<Env<T>>>, Namespace),
 }
 
 impl<T: LispContext> Entries<T> {
-    fn get(&self, name: &Name) -> Option<&LispExp<T>> {
+    /// A copy of the value: one of a frame can be under another lock.
+    fn get(&self, name: &Name) -> Option<LispExp<T>> {
         match self {
             Self::Few(list) => list
                 .iter()
                 .find(|(key, _)| Arc::ptr_eq(key, name))
-                .map(|(_, value)| value),
-            Self::Many(map) => map.get(&address(name)).map(|(_, value)| value),
+                .map(|(_, value)| value.clone()),
+            Self::Many(map) => map.get(&address(name)).map(|(_, value)| value.clone()),
+            Self::Frame(frame) => frame.get(name),
+            Self::Linked(own, links, namespace) => {
+                let own = own.iter().find(|(key, _)| Arc::ptr_eq(key, name));
+                own.map(|(_, value)| value.clone())
+                    .or_else(|| in_links(links, *namespace, name))
+            }
         }
     }
 
-    fn get_mut(&mut self, name: &Name) -> Option<&mut LispExp<T>> {
+    fn find(&mut self, name: &Name) -> Option<Found<'_, T>> {
         match self {
-            Self::Few(list) => list
+            Self::Few(list) | Self::Linked(list, ..) => list
                 .iter_mut()
                 .find(|(key, _)| Arc::ptr_eq(key, name))
-                .map(|(_, value)| value),
-            Self::Many(map) => map.get_mut(&address(name)).map(|(_, value)| value),
+                .map(|(_, value)| Found::Here(value)),
+            Self::Many(map) => map
+                .get_mut(&address(name))
+                .map(|(_, value)| Found::Here(value)),
+            Self::Frame(frame) => frame.find(name),
+        }
+    }
+
+    /// Replace the value of `name`, returning the old one, or give the new
+    /// one back when there is no such name.
+    fn replace(&mut self, name: &Name, value: LispExp<T>) -> Result<LispExp<T>, LispExp<T>> {
+        match self.find(name) {
+            Some(Found::Here(slot)) => Ok(std::mem::replace(slot, value)),
+            Some(Found::Away(home, slot)) => {
+                Ok(home.with_slot(slot, |slot| std::mem::replace(slot, value)))
+            }
+            Some(Found::Linked(scope)) => scope.variables.update(name, filter_bit(name), value),
+            None => Err(value),
         }
     }
 
     /// Bind `name`, returning the value it replaces.
     fn insert(&mut self, name: Name, value: LispExp<T>) -> Option<LispExp<T>> {
-        if let Some(slot) = self.get_mut(&name) {
-            return Some(std::mem::replace(slot, value));
-        }
+        let value = match self.replace(&name, value) {
+            Ok(old) => return Some(old),
+            Err(value) => value,
+        };
         match self {
+            Self::Frame(frame) => frame.add(name, value),
+            Self::Linked(own, ..) => own.push((name, value)),
             Self::Few(list) if list.len() < FEW => list.push((name, value)),
             Self::Few(list) => {
                 let mut map: HashMap<_, _, _> = std::mem::take(list)
@@ -114,19 +146,52 @@ impl<T: LispContext> Entries<T> {
         None
     }
 
+    /// The names bound here, but for those of linked scopes.
     fn names(&self) -> impl Iterator<Item = &Name> {
-        let (few, many) = match self {
-            Self::Few(list) => (Some(list.iter().map(|(name, _)| name)), None),
-            Self::Many(map) => (None, Some(map.values().map(|(name, _)| name))),
+        let (few, many, frame) = match self {
+            Self::Few(list) | Self::Linked(list, ..) => {
+                (Some(list.iter().map(|(name, _)| name)), None, None)
+            }
+            Self::Many(map) => (None, Some(map.values().map(|(name, _)| name)), None),
+            Self::Frame(frame) => (None, None, Some(frame.visible_names())),
         };
-        few.into_iter().flatten().chain(many.into_iter().flatten())
+        few.into_iter()
+            .flatten()
+            .chain(many.into_iter().flatten())
+            .chain(frame.into_iter().flatten())
     }
+
+    fn is_empty(&self) -> bool {
+        let (namespace, links) = self.links();
+        self.names().next().is_none() && !links.iter().any(|scope| scope.table(namespace).has_any())
+    }
+
+    fn links(&self) -> (Namespace, &[Arc<Env<T>>]) {
+        match self {
+            Self::Few(_) | Self::Many(_) => (Namespace::Variables, &[]),
+            Self::Frame(frame) => (Namespace::Variables, frame.links()),
+            Self::Linked(_, links, namespace) => (*namespace, links),
+        }
+    }
+}
+
+/// What the first of LINKS that binds `name` binds it to.
+pub(crate) fn in_links<T: LispContext>(
+    links: &[Arc<Env<T>>],
+    namespace: Namespace,
+    name: &Name,
+) -> Option<LispExp<T>> {
+    let bit = filter_bit(name);
+    links
+        .iter()
+        .find_map(|scope| scope.table(namespace).get(name, bit))
 }
 
 /// The values of a table being released, in no particular order.
 pub(crate) enum Values<T: LispContext> {
     Few(vec::IntoIter<(Name, LispExp<T>)>),
     Many(hash_map::IntoValues<usize, (Name, LispExp<T>)>),
+    Frame(vec::IntoIter<LispExp<T>>, vec::IntoIter<(Name, LispExp<T>)>),
 }
 
 impl<T: LispContext> Iterator for Values<T> {
@@ -136,6 +201,9 @@ impl<T: LispContext> Iterator for Values<T> {
         match self {
             Self::Few(list) => list.next().map(|(_, value)| value),
             Self::Many(map) => map.next().map(|(_, value)| value),
+            Self::Frame(slots, added) => slots
+                .next()
+                .or_else(|| added.next().map(|(_, value)| value)),
         }
     }
 
@@ -143,6 +211,7 @@ impl<T: LispContext> Iterator for Values<T> {
         let len = match self {
             Self::Few(list) => list.len(),
             Self::Many(map) => map.len(),
+            Self::Frame(slots, added) => slots.len() + added.len(),
         };
         (len, Some(len))
     }
@@ -202,7 +271,6 @@ impl<T: LispContext> Table<T> {
             .read()
             .expect("Failed to acquire read lock on env")
             .get(name)
-            .cloned()
     }
 
     /// Bind `name`, which is interned, returning the value it replaces.
@@ -223,14 +291,59 @@ impl<T: LispContext> Table<T> {
         if !self.may_hold(bit) {
             return Err(value);
         }
+        self.entries
+            .write()
+            .expect("Failed to acquire write lock on env")
+            .replace(name, value)
+    }
+
+    /// Let this table, that of a scope with a frame, find what `scope` binds
+    /// too, after what it has.
+    fn link(&self, scope: &Arc<Env<T>>, namespace: Namespace) {
         let mut entries = self
             .entries
             .write()
             .expect("Failed to acquire write lock on env");
-        match entries.get_mut(name) {
-            Some(slot) => Ok(std::mem::replace(slot, value)),
-            None => Err(value),
+        match &mut *entries {
+            Entries::Frame(frame) => frame.link(scope.clone()),
+            Entries::Linked(_, links, _) => links.push(scope.clone()),
+            Entries::Few(own) => {
+                let own = std::mem::take(own);
+                *entries = Entries::Linked(own, vec![scope.clone()], namespace);
+            }
+            Entries::Many(_) => unreachable!("such a scope binds a few functions at most"),
         }
+        // The scope can bind any name later.
+        self.filter.store(u64::MAX, Ordering::Relaxed);
+    }
+
+    /// Do `change` to the value of `name`, with this table locked. Returns
+    /// whether it binds the name.
+    fn change(&self, name: &Name, bit: u64, change: &mut dyn FnMut(&mut LispExp<T>)) -> bool {
+        if !self.may_hold(bit) {
+            return false;
+        }
+        let mut entries = self
+            .entries
+            .write()
+            .expect("Failed to acquire write lock on env");
+        match entries.find(name) {
+            Some(Found::Here(slot)) => change(slot),
+            Some(Found::Away(home, slot)) => home.with_slot(slot, change),
+            Some(Found::Linked(scope)) => return scope.variables.change(name, bit, change),
+            None => return false,
+        }
+        true
+    }
+
+    /// Whether anything is bound here, for a table that is mostly empty.
+    fn has_any(&self) -> bool {
+        self.filter.load(Ordering::Relaxed) != 0
+            && !self
+                .entries
+                .read()
+                .expect("Failed to acquire read lock on env")
+                .is_empty()
     }
 
     fn collect_names(&self, into: &mut Vec<String>) {
@@ -239,6 +352,10 @@ impl<T: LispContext> Table<T> {
             .read()
             .expect("Failed to acquire read lock on env");
         into.extend(entries.names().map(|name| name.to_string()));
+        let (namespace, links) = entries.links();
+        for scope in links {
+            scope.table(namespace).collect_names(into);
+        }
     }
 
     /// Move out the bindings that `chosen` picks, for the caller to drop: here
@@ -249,13 +366,15 @@ impl<T: LispContext> Table<T> {
             .write()
             .expect("Failed to acquire write lock on env");
         match &mut *entries {
-            Entries::Few(list) => list
+            Entries::Few(list) | Entries::Linked(list, ..) => list
                 .extract_if(.., |(name, value)| chosen(name, value))
                 .collect(),
             Entries::Many(map) => map
                 .extract_if(|_, (name, value)| chosen(name, value))
                 .map(|(_, binding)| binding)
                 .collect(),
+            // Its variables are those of a function that runs: not to be moved.
+            Entries::Frame(_) => Vec::new(),
         }
     }
 
@@ -266,8 +385,12 @@ impl<T: LispContext> Table<T> {
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner);
         match std::mem::replace(entries, Entries::Few(Vec::new())) {
-            Entries::Few(list) => Values::Few(list.into_iter()),
+            Entries::Few(list) | Entries::Linked(list, ..) => Values::Few(list.into_iter()),
             Entries::Many(map) => Values::Many(map.into_values()),
+            Entries::Frame(frame) => {
+                let (slots, added) = frame.into_values();
+                Values::Frame(slots.into_iter(), added.into_iter())
+            }
         }
     }
 
@@ -300,8 +423,8 @@ impl<T: LispContext> Table<T> {
 }
 
 /// The namespace used by shared binding and lookup operations.
-#[derive(Clone, Copy)]
-enum Namespace {
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Namespace {
     Variables,
     Functions,
     Macros,
@@ -362,6 +485,116 @@ impl<T: LispContext> Env<T> {
             properties: None,
             parent: Some(parent.clone()),
         })
+    }
+
+    /// A child scope of `parent` whose variables are the slots of a prepared
+    /// closure, once it has lent them.
+    pub(crate) fn with_frame(parent: &Arc<Env<T>>, frame: Frame<T>) -> Arc<Self> {
+        let filter = frame
+            .locals()
+            .names()
+            .fold(0, |filter, name| filter | filter_bit(name));
+        Arc::new(Self {
+            variables: Table {
+                filter: AtomicU64::new(filter),
+                entries: RwLock::new(Entries::Frame(Box::new(frame))),
+            },
+            functions: Table::new(),
+            macros: Table::new(),
+            properties: None,
+            parent: Some(parent.clone()),
+        })
+    }
+
+    /// The frame that [`Self::with_frame`] put here.
+    pub(crate) fn frame(&mut self) -> Option<&mut Frame<T>> {
+        let entries = self.variables.entries.get_mut();
+        match entries.unwrap_or_else(PoisonError::into_inner) {
+            Entries::Frame(frame) => Some(frame),
+            _ => None,
+        }
+    }
+
+    /// Run `with` on the frame that is here, for who shares this scope.
+    pub(crate) fn with_frame_locked<R>(&self, with: impl FnOnce(&mut Frame<T>) -> R) -> R {
+        let mut entries = self
+            .variables
+            .entries
+            .write()
+            .expect("Failed to acquire write lock on env");
+        match &mut *entries {
+            Entries::Frame(frame) => with(frame),
+            _ => unreachable!("a frame stays one as long as it is shared"),
+        }
+    }
+
+    /// Run `with` on the value of a slot whose home is this scope.
+    pub(crate) fn with_slot<R>(&self, slot: usize, with: impl FnOnce(&mut LispExp<T>) -> R) -> R {
+        self.with_frame_locked(|frame| with(frame.slot(slot)))
+    }
+
+    /// Whether anything was bound here besides the variables of the frame.
+    /// Nothing else refers to this scope.
+    pub(crate) fn has_additions(&mut self) -> bool {
+        self.defines_functions() || self.frame().is_some_and(|frame| frame.has_additions())
+    }
+
+    /// The same for who shares this scope.
+    pub(crate) fn has_shared_additions(&self) -> bool {
+        self.defines_functions() || self.with_frame_locked(|frame| frame.has_additions())
+    }
+
+    /// Move into `target` what was bound here besides the variables of the
+    /// frame.
+    pub(crate) fn move_additions(&self, target: &Env<T>) {
+        let variables = self.with_frame_locked(|frame| frame.take_additions());
+        let [functions, macros] =
+            [&self.functions, &self.macros].map(|table| table.extract(|_, _| true));
+        for (namespace, bindings) in [
+            (Namespace::Variables, variables),
+            (Namespace::Functions, functions),
+            (Namespace::Macros, macros),
+        ] {
+            for (name, value) in bindings {
+                target.bind(namespace, name, value);
+            }
+        }
+    }
+
+    /// Let this scope, which has a frame, see what `scope` binds: before what
+    /// the scopes around this one do.
+    pub(crate) fn link(&self, scope: &Arc<Env<T>>) {
+        for namespace in [
+            Namespace::Variables,
+            Namespace::Functions,
+            Namespace::Macros,
+        ] {
+            self.table(namespace).link(scope, namespace);
+        }
+    }
+
+    fn defines_functions(&self) -> bool {
+        self.functions.has_any() || self.macros.has_any()
+    }
+
+    /// Put this scope, which nothing else refers to, in another.
+    pub(crate) fn move_into(&mut self, parent: &Arc<Env<T>>) {
+        if !self.parent.as_ref().is_some_and(|p| Arc::ptr_eq(p, parent)) {
+            self.parent = Some(parent.clone());
+        }
+    }
+
+    /// Whether a scope from this one to the root, excluded, binds functions or
+    /// macros, which are then not the same for every closure with one text.
+    pub(crate) fn has_functions_of_its_own(&self) -> bool {
+        let mut env = self;
+        while let Some(parent) = env.parent.as_deref() {
+            if env.defines_functions() {
+                return true;
+            }
+            env = parent;
+        }
+        false
     }
 
     /// The enclosing scope, or `None` for a root.
@@ -452,6 +685,9 @@ impl<T: LispContext> Env<T> {
 
     fn bind(&self, namespace: Namespace, name: Name, val: LispExp<T>) {
         let previous = self.table(namespace).insert(canonical(name), val);
+        if !matches!(namespace, Namespace::Variables) {
+            prepared::definitions_changed();
+        }
         drop(previous);
     }
 
@@ -523,6 +759,28 @@ impl<T: LispContext> Env<T> {
                 None => return Err(val),
             }
         }
+    }
+
+    /// Do `change` to the nearest binding of a symbol's name, where it is, and
+    /// return whether there is one. Its scope is locked meanwhile: `change`
+    /// must neither evaluate anything nor release a value.
+    pub(crate) fn change(&self, name: &Name, change: &mut dyn FnMut(&mut LispExp<T>)) -> bool {
+        let interned = match is_interned(name) {
+            true => Some(name.clone()),
+            false => find_interned(name),
+        };
+        let Some(name) = interned else {
+            return false;
+        };
+        let bit = filter_bit(&name);
+        let mut env = Some(self);
+        while let Some(scope) = env {
+            if scope.variables.change(&name, bit, change) {
+                return true;
+            }
+            env = scope.parent.as_deref();
+        }
+        false
     }
 
     /// Clone the nearest function binding, or return `None` if unbound.
@@ -645,11 +903,13 @@ impl<T: LispContext> Env<T> {
     /// Unbind the functions and macros of this scope that `chosen` picks, and
     /// return their definitions, for the caller to drop.
     pub(crate) fn withdraw(&self, chosen: impl Fn(&Name, &LispExp<T>) -> bool) -> Vec<LispExp<T>> {
-        [&self.functions, &self.macros]
+        let withdrawn = [&self.functions, &self.macros]
             .into_iter()
             .flat_map(|table| table.extract(&chosen))
             .map(|(_, definition)| definition)
-            .collect()
+            .collect();
+        prepared::definitions_changed();
+        withdrawn
     }
 
     /// Return visible variable names, sorted and deduplicated across parent scopes.
@@ -685,10 +945,15 @@ impl<T: LispContext> Env<T> {
         names
     }
 
-    /// Move the bindings and the parent out, leaving the scope empty, for
-    /// a release that does not recurse. Properties stay: only a root has
-    /// them, and roots do not form chains.
-    pub(crate) fn take_parts(&mut self) -> ([Values<T>; 3], Option<Arc<Env<T>>>) {
+    /// Move the bindings, the parent and the other scopes that a frame refers
+    /// to out, leaving the scope empty, for a release that does not recurse.
+    /// Properties stay: only a root has them, and roots do not form chains.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn take_parts(&mut self) -> ([Values<T>; 3], Option<Arc<Env<T>>>, Vec<Arc<Env<T>>>) {
+        let others = match self.frame() {
+            Some(frame) => frame.take_scopes(),
+            None => Vec::new(),
+        };
         (
             [
                 self.variables.take_values(),
@@ -696,6 +961,7 @@ impl<T: LispContext> Env<T> {
                 self.macros.take_values(),
             ],
             self.parent.take(),
+            others,
         )
     }
 

@@ -1,5 +1,7 @@
 //! Vector and map primitives. Every update returns a new value: Risp data is
-//! shared and immutable, so the argument is never changed in place.
+//! shared and immutable, so the argument is never changed in place. The special
+//! form `aset` changes a variable instead, and copies its vector only if
+//! something else has it too.
 //!
 //! Map keys are strings; a symbol key stands for its name, as in the reader's
 //! `{a 1}`. Traversals visit keys in sorted order and charge fuel per entry.
@@ -132,18 +134,30 @@ pub(crate) fn filled<T: LispContext, E: Clone>(
     Ok(items)
 }
 
-const AREF_DOC: &str = "(aref VECTOR INDEX): Return the element of VECTOR at the \
-                 zero-based INDEX. Signals args-out-of-range when INDEX is not \
-                 a whole number inside VECTOR; see elt for a lenient read.\n\n\
+const AREF_DOC: &str = "(aref ARRAY INDEX): Return the element of ARRAY, a vector or a \
+                 string, at the zero-based INDEX. Of a string, it is the \
+                 character's code. Signals args-out-of-range when INDEX is not \
+                 a whole number inside ARRAY; see elt for a lenient read, and \
+                 aset to change an element.\n\n\
                  Example:\n\
-                 (aref '[a b c] 1) => b";
+                 (aref '[a b c] 1) => b\n\
+                 (aref \"abc\" 0)    => 97";
 
 fn primitive_aref<T: LispContext>(
     args: &[LispExp<T>],
     _env: Arc<Env<T>>,
-    _ctx: &T,
+    ctx: &T,
 ) -> Result<LispExp<T>, EvalError<T>> {
     exact_arity(args, 2)?;
+    if let LispExp::String(text) = &args[0] {
+        let n = expect_number(&args[1])?;
+        let inside = n >= 0.0 && n.fract() == 0.0;
+        let found = match inside {
+            true => characters::code(text, n as usize, ctx)?,
+            false => None,
+        };
+        return found.ok_or_else(|| out_of_range(args.to_vec()));
+    }
     let items = expect_vector(&args[0])?;
     let index = vector_index(&args[0], items, &args[1])?;
     Ok(items[index].clone())
@@ -151,7 +165,8 @@ fn primitive_aref<T: LispContext>(
 
 const VECTOR_SET_DOC: &str = "(vector-set VECTOR INDEX VALUE): Return a copy of \
                  VECTOR whose element at INDEX is VALUE. VECTOR itself is not \
-                 changed; Risp has no destructive aset. Signals \
+                 changed. To change the vector that a variable holds, without \
+                 a copy at every change, see aset. Signals \
                  args-out-of-range as aref does.\n\n\
                  Example:\n\
                  (setq v '[a b c])\n\

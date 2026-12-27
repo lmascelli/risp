@@ -11,6 +11,8 @@ use crate::expansions;
 use crate::kernel::native;
 use crate::kernel::parse_kernel;
 use crate::lispexp::canonical;
+use crate::prepared::{self, Prepared};
+use crate::store;
 use std::{cell::Cell, collections::HashMap, sync::Arc};
 
 /// Default of [`LispContext::eval_stack_budget`].
@@ -29,7 +31,7 @@ pub(crate) const DEFAULT_EVAL_STACK_BUDGET: usize = if cfg!(debug_assertions) {
 /// Rust gives a new thread, for the host's frames and the deepest step.
 const SPAWN_STACK_RESERVE: usize = 2 * 1024 * 1024;
 
-enum EvalStep<T: LispContext> {
+pub(crate) enum EvalStep<T: LispContext> {
     Done(LispExp<T>),
     TailCall(LispExp<T>, Arc<Env<T>>),
 }
@@ -108,6 +110,11 @@ fn take_yield_permission() -> bool {
     YIELD_PERMITTED.replace(false)
 }
 
+/// Whether the next evaluation on this thread may suspend.
+pub(crate) fn yield_is_permitted() -> bool {
+    YIELD_PERMITTED.get()
+}
+
 /// Evaluate an expression in `env` using host services from `ctx`.
 ///
 /// Nonconstant symbols resolve as variables; named calls resolve as special
@@ -127,18 +134,19 @@ pub fn eval<T: LispContext>(
     env: Arc<Env<T>>,
     ctx: &T,
 ) -> Result<LispExp<T>, EvalError<T>> {
-    let mut current_exp = exp.clone();
-    let mut current_env = env;
-
+    // Most expressions are done in one step, on what the caller has: only a
+    // tail call gives this function something to keep.
+    let mut next_exp;
+    let (mut current_exp, mut current_env) = (exp, env);
     loop {
-        match eval_step(&current_exp, current_env.clone(), ctx) {
+        match eval_step(current_exp, current_env, ctx) {
             Ok(EvalStep::Done(result)) => return Ok(result),
-            Ok(EvalStep::TailCall(next_exp, next_env)) => {
-                current_exp = next_exp;
-                current_env = next_env;
+            Ok(EvalStep::TailCall(exp, env)) => {
+                next_exp = exp;
+                (current_exp, current_env) = (&next_exp, env);
             }
             Err(error) => {
-                note_error_origin(&current_exp, &error, ctx);
+                note_error_origin(current_exp, &error, ctx);
                 return Err(error);
             }
         }
@@ -219,6 +227,9 @@ where
     // An empty outer block must preserve the value produced by resumed inner frames.
     let mut last = carried;
     for (index, form) in forms.iter().enumerate().skip(from) {
+        // Not kept while the next one runs: `aset` copies a vector that
+        // somebody else has.
+        drop(std::mem::replace(&mut last, LispExp::nil()));
         if permitted {
             grant_yield_permission();
         }
@@ -375,7 +386,7 @@ fn eval_step_permitted<T: LispContext>(
                         symbol,
                         list,
                         &list[1..],
-                        env.clone(),
+                        env,
                         ctx,
                         permitted,
                     ),
@@ -395,17 +406,7 @@ fn eval_step_permitted<T: LispContext>(
                         }
 
                         ctx.push_call_frame("<lambda>");
-                        #[cfg(feature = "native-kernels")]
-                        if lambda.kernel.is_some()
-                            && let Some(step) = native_step(lambda, &evaled_args, ctx)
-                        {
-                            return step;
-                        }
-                        let call_frame = bind_lambda_args(lambda, &evaled_args)?;
-
-                        let step = eval_body_step(&lambda.body, call_frame, ctx, permitted);
-                        pop_unless_failed(ctx, &step);
-                        return step;
+                        call_lambda(lambda, evaled_args, ctx, permitted)
                     }
 
                     LispExp::Primitive { pointer, .. } => {
@@ -460,6 +461,40 @@ fn eval_step_permitted<T: LispContext>(
     }
 }
 
+/// Call `lambda`, whose frame is pushed, with its prepared code if it has
+/// some. That cannot suspend, so a call that may is interpreted.
+fn call_lambda<T: LispContext>(
+    lambda: &Arc<Lambda<T>>,
+    args: Vec<LispExp<T>>,
+    ctx: &T,
+    permitted: bool,
+) -> Result<EvalStep<T>, EvalError<T>> {
+    if !permitted && let Some(code) = prepared::ready(lambda, ctx) {
+        return prepared::enter(lambda, code, true, args, ctx);
+    }
+    call_interpreted(lambda, &args, ctx, permitted)
+}
+
+/// Call `lambda`, whose frame is pushed, without looking for prepared code.
+#[inline(never)]
+pub(crate) fn call_interpreted<T: LispContext>(
+    lambda: &Arc<Lambda<T>>,
+    args: &[LispExp<T>],
+    ctx: &T,
+    permitted: bool,
+) -> Result<EvalStep<T>, EvalError<T>> {
+    #[cfg(feature = "native-kernels")]
+    if lambda.kernel.is_some()
+        && let Some(step) = native_step(lambda, args, ctx)
+    {
+        return step;
+    }
+    let call_frame = bind_lambda_args(lambda, args)?;
+    let step = eval_body_step(&lambda.body, call_frame, ctx, permitted);
+    pop_unless_failed(ctx, &step);
+    step
+}
+
 /// The whole call of `lambda`, whose frame is pushed, when it is a kernel and
 /// its machine code answers. `None` leaves the call to the interpreter.
 #[cfg(feature = "native-kernels")]
@@ -485,8 +520,9 @@ fn pop_unless_failed<T: LispContext>(ctx: &T, step: &Result<EvalStep<T>, EvalErr
 /// The names `eval_special_form_or_call_step` handles itself: neither
 /// functions nor macros, and what `special-form-p` and `fboundp` answer t
 /// for. A test keeps this list and the index's SPECIAL FORMS the same.
-pub(crate) const SPECIAL_FORMS: [&str; 30] = [
+pub(crate) const SPECIAL_FORMS: [&str; 31] = [
     "and",
+    "aset",
     "backquote",
     "catch",
     "cond",
@@ -737,6 +773,8 @@ fn eval_special_form_or_call_step<T: LispContext>(
 
         "defkernel" => define_kernel(args, &env),
 
+        "aset" => set_element(args, &env, ctx),
+
         "lambda" => {
             if args.is_empty() {
                 return Err(EvalError::DefunNotCorrectExpression);
@@ -755,6 +793,7 @@ fn eval_special_form_or_call_step<T: LispContext>(
                 doc: None,
                 #[cfg(feature = "native-kernels")]
                 kernel: None,
+                prepared: Prepared::default(),
             })))
         }
 
@@ -1271,6 +1310,7 @@ pub(crate) fn parse_definition<'a, T: LispContext>(
         doc,
         #[cfg(feature = "native-kernels")]
         kernel: None,
+        prepared: Prepared::default(),
     };
     Ok((name, lambda))
 }
@@ -1288,6 +1328,35 @@ fn define_kernel<T: LispContext>(
     let (name, lambda) = parse_kernel(args, env)?;
     env.bind_function(name.clone(), LispExp::lambda(lambda));
     Ok(EvalStep::Done(LispExp::symbol(name.to_string())))
+}
+
+/// `(aset PLACE INDEX VALUE)`. Apart, as `define_kernel` is.
+#[inline(never)]
+fn set_element<T: LispContext>(
+    args: &[LispExp<T>],
+    env: &Arc<Env<T>>,
+    ctx: &T,
+) -> Result<EvalStep<T>, EvalError<T>> {
+    let [place, index, value] = args else {
+        return Err(EvalError::WrongNumberOfArguments {
+            expected: 3,
+            got: args.len(),
+        });
+    };
+    let (name, path) = store::place(place)?;
+    let mut indices = Vec::with_capacity(path.len() + 1);
+    for index in path.into_iter().chain([index]) {
+        indices.push(eval(index, env.clone(), ctx)?);
+    }
+    let value = eval(value, env.clone(), ctx)?;
+    let mut stored = None;
+    env.change(name, &mut |slot| {
+        stored = Some(store::store(slot, &indices, value.clone()));
+    });
+    let unbound = || EvalError::UnboundVariable(name.to_string());
+    let (copied, _released) = stored.ok_or_else(unbound)??;
+    crate::base::charge(ctx, copied)?;
+    Ok(EvalStep::Done(value))
 }
 
 /// What the macro `definition` turns `args`, unevaluated data, into.
@@ -1529,7 +1598,7 @@ fn eval_function_call_step<T: LispContext>(
     ctx: &T,
     permitted: bool,
 ) -> Result<EvalStep<T>, EvalError<T>> {
-    let mut evaled_args = Vec::new();
+    let mut evaled_args = Vec::with_capacity(args.len());
     for arg in args {
         evaled_args.push(eval(arg, env.clone(), ctx)?);
     }
@@ -1537,17 +1606,7 @@ fn eval_function_call_step<T: LispContext>(
     let func = resolve_function(symbol, &env)?;
     ctx.push_call_frame(symbol.as_str());
     if let LispExp::Lambda(lambda) = func {
-        #[cfg(feature = "native-kernels")]
-        if lambda.kernel.is_some()
-            && let Some(step) = native_step(&lambda, &evaled_args, ctx)
-        {
-            return step;
-        }
-        let call_frame = bind_lambda_args(&lambda, &evaled_args)?;
-
-        let step = eval_body_step(&lambda.body, call_frame, ctx, permitted);
-        pop_unless_failed(ctx, &step);
-        step
+        call_lambda(&lambda, evaled_args, ctx, permitted)
     } else if let LispExp::Primitive { pointer, doc: _ } = func {
         let result = pointer(&evaled_args[..], env.clone(), ctx)?;
         ctx.pop_call_frame();

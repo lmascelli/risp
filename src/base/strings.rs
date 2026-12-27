@@ -235,12 +235,14 @@ pub(super) fn primitive_substring<T: LispContext>(
             got: args.len(),
         });
     }
-    let s = expect_string(&args[0])?;
-    charge(ctx, s.len())?;
+    let LispExp::String(s) = &args[0] else {
+        return Err(expect_string(&args[0]).expect_err("it is not a string"));
+    };
     // Indices count characters. The slice is cut by byte offsets, so only the
-    // result is allocated; in ASCII text a character is a byte.
-    let ascii = s.is_ascii();
-    let len = if ascii { s.len() } else { s.chars().count() } as f64;
+    // result is allocated.
+    let (len, read) = characters::count(s);
+    charge(ctx, read)?;
+    let len = len as f64;
     // An absent or nil index takes its default; a negative one counts from
     // the end. Integers only, as in Emacs.
     let index = |position: usize, default: f64| -> Result<f64, EvalError<T>> {
@@ -260,17 +262,17 @@ pub(super) fn primitive_substring<T: LispContext>(
             argument(2),
         ]));
     }
-    let (start, end) = (start as i64, end as i64);
-    let byte = |index: i64| -> usize {
-        if ascii {
-            index as usize
-        } else {
-            s.char_indices()
-                .nth(index as usize)
-                .map_or(s.len(), |(offset, _)| offset)
-        }
+    let place = |index: f64| {
+        let (place, read) = characters::position(s, index as usize);
+        (place.expect("it is inside, or at the end"), read)
     };
-    Ok(LispExp::string(s[byte(start)..byte(end)].to_string()))
+    let ((start, before), (end, after)) = (place(start), place(end));
+    // A short string is read once, and paid for above. In a long one, the way
+    // to the slice was read, and the slice is copied.
+    if read != s.len() {
+        charge(ctx, before + after + (end - start))?;
+    }
+    Ok(LispExp::string(s[start..end].to_string()))
 }
 
 const STRING_PREFIX_P_DOC: &str = "(string-prefix-p PREFIX STRING): Return t if STRING begins \

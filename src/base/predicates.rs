@@ -6,7 +6,7 @@ fn primitive_eq_impl<T: LispContext>(args: &[LispExp<T>]) -> Result<LispExp<T>, 
     Ok(LispExp::boolean(is_eq(&args[0], &args[1])))
 }
 
-pub(super) fn is_eq<T: LispContext>(a: &LispExp<T>, b: &LispExp<T>) -> bool {
+pub(crate) fn is_eq<T: LispContext>(a: &LispExp<T>, b: &LispExp<T>) -> bool {
     match (a, b) {
         // Numbers and symbols compare by value, even when constructed outside the intern table.
         (LispExp::Number(a), LispExp::Number(b)) => a == b,

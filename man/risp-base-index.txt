@@ -19,7 +19,7 @@ DESCRIPTION
     documentation begins with.
     In rsedit, C-h f on a function name opens its help.
 
-    There are 231 base function names, including aliases, 7 macros and 30
+    There are 231 base function names, including aliases, 7 macros and 31
     special form names in this version. What an embedding application adds
     is not included.
 
@@ -208,7 +208,9 @@ SEQUENCES AND ASSOCIATION LISTS
 VECTORS AND MAPS
         vector                    a new vector of the arguments
         make-vector               a vector of N copies of one value
-        aref                      the vector element at a zero-based index
+        aref                      the element of a vector, or the code of a
+                                  character of a string, at a zero-based
+                                  index
         vector-set                a copy of a vector with one element
                                   replaced
         make-map                  a map from alternating keys and values
@@ -402,6 +404,8 @@ CONDITIONALS AND EVALUATION ORDER
 BINDING AND DEFINING
         setq                      update a binding; create an absent name at
                                   root
+        aset                      put a value in the vector that a variable
+                                  holds
         let                       introduce bindings with parallel
                                   initialization
         let*                      introduce bindings with sequential
@@ -460,15 +464,16 @@ ARGUMENTS AND VALUES
     compute, with: numbers, t, nil and local variables; the functions on
     numbers from + to expt but random, and their comparisons; not and null;
     make-vector, aref, vector-set, length and string-to-vector; if, cond,
-    when, unless, and, or, progn, let, let*, setq, while and dotimes; other
-    kernels, and macros that expand to all this. An expression has one type:
-    an if that gives a number must give one in both cases. The body cannot
-    return a string, nor use the value of while.
+    when, unless, and, or, progn, let, let*, setq, aset, while and dotimes;
+    other kernels, and macros that expand to all this. An expression has one
+    type: an if that gives a number must give one in both cases. The body
+    cannot return a string, nor use the value of while.
 
     A kernel that cannot be compiled is interpreted, as any other function,
     and (kernel-status 'NAME) says why. A vector is copied when it is given
     to machine code, so a loop over one belongs inside the kernel; there,
-    (setq V (vector-set V I X)) writes into V and copies nothing.
+    (aset V I X) and (setq V (vector-set V I X)) write into V and copy
+    nothing.
 
     The global value of the variable kernel-compilation says what to do with
     all kernels. With nil they are interpreted, from the next call. With jit
@@ -504,15 +509,33 @@ CURRENT BEHAVIOR
     not a list is an error. An element already in the list, or repeated in
     the same call, is added once; elements are compared with equal.
 
-    Vectors and maps are never changed in place: vector-set, map-insert
-    and map-delete return a new value and leave their argument as it was.
-    There is no aset, and map-delete is not destructive as it
-    is in Emacs's map.el. A map key is a string; a symbol key stands for
+    Vectors and maps are values, as numbers are: vector-set, map-insert and
+    map-delete return a new one and leave their argument as it was, and so
+    map-delete is not destructive as it is in Emacs's map.el.
+
+    aset changes a variable: after (aset V I X) the variable V holds a vector
+    with X at the index I, and whoever else had the old vector still has the
+    old one. In Emacs all of them would see X. So a function that fills a
+    vector it was given has to return it, and the caller to keep what it
+    returns: (setq v (fill v)). The place can also be a vector inside that of
+    a variable, as in (aset (aref ROWS I) J X); anything else is an error,
+    since there would be nothing to change. The value is X. When nothing else
+    has the vector, aset writes into it and takes the same time whatever its
+    length; otherwise it copies it first, once, and the variable then has one
+    of its own. So a loop that fills a vector with aset copies it at most
+    once, and one that calls (setq v (vector-set v i x)) copies it every
+    time.
+
+    A map key is a string; a symbol key stands for
     its name, so 'a and "a" name the same entry. map-keys, map-pairs,
     map-do and map-apply pass keys as strings. Maps print, and are
     traversed, in sorted key order. mapp is nil for association lists.
-    aref and vector-set signal args-out-of-range for an index that is not
-    a whole number inside the vector; elt returns nil instead. A hash
+    aref, aset and vector-set signal args-out-of-range for an index that is
+    not a whole number inside the vector; elt returns nil instead. Of a
+    string, aref and seq-elt give the code of a character and elt a string of
+    one. aref, elt, seq-elt and substring find a character of a long string
+    at once when it is all ASCII, and otherwise from the last one that was
+    asked for: a loop over a string need not make a vector of it first. A hash
     table, like an atom, is the opposite: puthash, remhash and clrhash
     change it for everyone who holds it. The
     elements of a vector literal and the values of a map literal are

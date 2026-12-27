@@ -60,8 +60,10 @@ mod kernel;
 mod lispexp;
 pub mod module;
 mod parser;
+mod prepared;
 mod printer;
 mod source_map;
+mod store;
 mod types;
 mod utils;
 

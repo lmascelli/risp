@@ -361,16 +361,7 @@ fn primitive_seq_elt<T: LispContext>(
         LispExp::Cons(_) => charged_nth(&args[0], n as usize, ctx),
         nil if nil.is_nil() => Ok(LispExp::nil()),
         LispExp::Vector(items) => items.get(n as usize).cloned().ok_or_else(outside),
-        LispExp::String(text) => {
-            // By the byte, as the other string functions pay: the walk
-            // stops at the character, or at the end.
-            let found = text.char_indices().nth(n as usize);
-            charge(ctx, found.map_or(text.len(), |(at, _)| at + 1))?;
-            found
-                .map(|(_, c)| c)
-                .map(|c| LispExp::number(f64::from(u32::from(c))))
-                .ok_or_else(outside)
-        }
+        LispExp::String(text) => characters::code(text, n as usize, ctx)?.ok_or_else(outside),
         other => Err(EvalError::WrongArgumentType {
             expected: "Sequence".into(),
             got: other.clone(),

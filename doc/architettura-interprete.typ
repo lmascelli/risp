@@ -109,6 +109,8 @@ il rimando.
   [`source_map.rs`], [`SourceMap` e `Location`: la posizione nel testo di ogni forma letta.],
   [`environment.rs`], [`Env`: variabili, funzioni, macro e proprietà dei simboli (@ambienti).],
   [`eval.rs`], [Il valutatore: trampolino, forme speciali, chiamate, sospensioni (@valutatore).],
+  [`prepared/`], [Le chiusure preparate: i nomi risolti una volta sola (@preparate). `compile.rs` legge il corpo, `run.rs` lo esegue, `slots.rs` tiene le variabili, `mod.rs` decide quando.],
+  [`store.rs`], [Il posto che `aset` cambia, e come (@aset).],
   [`error.rs`], [`EvalError`: errori e uscite non locali (@errori).],
   [`utils.rs`], [Arità, grammatica dei parametri, legame degli argomenti, conversione dati → forme, mappatura errori → condizioni.],
   [`fuel.rs`], [Il meccanismo del carburante (@carburante). Non dipende da nulla e il valutatore non lo usa direttamente: serve all'host per implementare `consume_fuel`.],
@@ -387,8 +389,9 @@ variabili che condividono la stessa lista e una forma che nomina una delle due.
 La condivisione è sicura perché le liste sono #emph[immutabili]: non esistono
 `setcar` né `setcdr`, e nessuna primitiva modifica una cella esistente. Le
 primitive che «cambiano» una lista (`append`, `reverse`, `add-to-list`) ne
-costruiscono una nuova. L'unico contenitore che si può modificare sul posto è
-l'atomo, che per questo ha un lock.
+costruiscono una nuova. I contenitori che si possono modificare sul posto, agli
+occhi di chiunque li tenga, sono l'atomo e la tabella hash, che per questo hanno
+un lock. `aset` non fa eccezione: cambia una variabile, non un vettore (@aset).
 
 == Costruire e scorrere le liste
 
@@ -1517,6 +1520,7 @@ come chiamata in coda, la colonna `yield` se il corpo può sospendersi.
   [`dolist`], [`(dolist (VAR LISTA [RISULTATO]) CORPO...)`.], [no], [no],
   [`dotimes`], [`(dotimes (VAR N [RISULTATO]) CORPO...)`, `VAR` da 0 a N−1.], [no], [no],
   [`setq`], [Coppie `NOME VALORE`; restituisce l'ultimo valore.], [no], [---],
+  [`aset`], [`(aset POSTO INDICE VALORE)`: cambia il vettore che una variabile tiene (@aset). Restituisce `VALORE`.], [no], [---],
   [`let`, `let*`], [Legami in parallelo o in sequenza; `(let ())` è ammesso, `(let)` no.], [sì], [sì],
   [`defvar`, `defconst`], [`(defvar NOME [VALORE [DOC]])`; restituisce il simbolo.], [no], [---],
   [`defun`], [`(defun NOME PARAMETRI [DOC] CORPO...)`.], [---], [---],
@@ -1536,6 +1540,28 @@ speciali ma primitive: ricevono gli argomenti già valutati. Le sezioni seguenti
 descrivono gli algoritmi delle forme raggruppate per funzione; `catch`,
 `condition-case` e `unwind-protect` sono nel @errori, `fiber` e `yield` nel
 @fiber, `spawn` nel @thread.
+
+=== `aset`: scrivere in un vettore <aset>
+
+Un vettore è un valore: chi lo riceve può tenerlo, anche in un altro thread, e
+non se lo vedrà cambiare. `(aset v i x)` cambia perciò la #emph[variabile]: da lì
+in poi `v` tiene un vettore con `x` al posto `i`, e chi aveva il vecchio ha
+ancora il vecchio. È una forma speciale perché deve conoscere il nome. Il posto
+è una variabile, oppure `(aref POSTO INDICE)`, cioè un vettore dentro un altro;
+altrimenti non ci sarebbe nulla da cambiare, ed è un errore.
+
+`store.rs` lavora con il lock dell'ambiente preso, sul valore dov'è legato
+(`Env::change`). Se il contatore dell'`Arc` dice che nessun altro tiene il
+vettore (`Arc::get_mut`), ci scrive dentro: costo costante. Altrimenti lo copia e
+lega la copia, pagando un'unità di carburante per elemento; da quel momento la
+variabile ne ha uno suo. Un ciclo che riempie un vettore lo copia quindi al più
+una volta, mentre con `(setq v (vector-set v i x))` lo copierebbe a ogni giro.
+Il vecchio valore è rilasciato a lock lasciato. Perché un valore già scartato non
+conti come un altro possessore, il corpo di una funzione lascia andare il valore
+di ogni forma prima di valutare la successiva.
+
+In Emacs il cambiamento si vede da chiunque tenga il vettore. Qui una funzione
+che riempie il vettore ricevuto deve restituirlo: `(setq v (riempi v))`.
 
 === Corpi: `progn` e `eval_body_step`
 
@@ -1943,6 +1969,62 @@ Rust (hook, callback del minibuffer, lavori di sfondo). Rispetto a una chiamata
 del valutatore ha tre differenze: non registra un frame nel backtrace, non
 concede il permesso di sospendersi (un `yield` nel corpo è `YieldNotAllowed`),
 e l'ultima forma è valutata con una `eval` ricorsiva invece che in coda.
+
+== Le chiusure preparate <preparate>
+
+Il valutatore descritto fin qui rifà a ogni chiamata lo stesso lavoro: confronta
+la testa di ogni forma con le forme speciali, cerca ogni nome risalendo gli
+ambienti, crea un ambiente per ogni `let`. Dalla terza chiamata in poi una
+chiusura ha invece un `Code`: il suo corpo riscritto in nodi (`Node`) dove tutto
+questo è già deciso. Il risultato è identico; il tempo è da due a otto volte
+minore.
+
+*Quando.* `ready` è l'unico ingresso: dice se per una chiamata c'è un codice
+valido, e altrimenti lo prepara o lascia fare all'interprete. Non c'è per una
+chiamata che può sospendersi, per un ospite che ha una `SourceMap`, per una
+chiusura che sta dentro uno scope con funzioni proprie (un `defun` locale: lo
+stesso testo chiamerebbe funzioni diverse) e per un kernel. Le chiusure create
+dalla stessa `lambda` del testo condividono il codice; una `Lambda` clonata no,
+perché chi la clona può cambiarle il corpo.
+
+*Le variabili.* Ogni variabile locale ha uno slot, un indice in un vettore. Ma in
+Lisp una variabile si può raggiungere anche per nome: da una primitiva che legge
+un'impostazione del chiamante, da `set`, da una chiusura, da una forma lasciata
+all'interprete. Per loro la chiamata #emph[presta] un ambiente la cui tabella è una
+vista sugli slot (`Entries::Frame`): gli slot vi si trasferiscono e poi tornano,
+senza copie. Se qualcosa trattiene l'ambiente prestato, quasi sempre una
+chiusura, le variabili che vede restano lì, e la chiamata le legge e le scrive
+lì finché serve. Ogni variabile sta così in un posto solo, come negli ambienti
+dell'interprete.
+
+*Le funzioni.* Un nodo di chiamata punta già alla funzione che il nome aveva
+quando il codice è stato preparato. Un contatore globale, `EPOCH`, avanza a ogni
+`defun`, `defmacro` o `defalias`: quando è avanzato si ricontrollano i nomi usati
+dal codice, e se uno è cambiato si prepara un codice nuovo. Se cambia mentre il
+codice sta girando, quella chiamata finisce chiamando per nome (`outdated`).
+I riferimenti sono deboli: una funzione ridefinita si libera.
+
+*Le macro.* Il codice non espande nulla: usa le espansioni che la cache ha già.
+Una chiamata di macro mai valutata resta una forma per l'interprete, che la
+espande quando ci arriva, come sempre; il codice successivo la trova espansa.
+
+*Il resto è dell'interprete.* Ciò che `compile.rs` non riconosce, o è mal formato,
+diventa un nodo `Form`, valutato da `eval` nell'ambiente prestato: così ogni
+errore ha un solo autore.
+
+*Il carburante* è lo stesso, unità per unità, ma pagato a gruppi: `owed` conta i
+passi fatti, e si salda prima che giri qualunque altra cosa, almeno ogni 64 passi
+di un ciclo, e alla fine. Un'interruzione arriva quindi con un ritardo di pochi
+microsecondi. Ciò che non si riesce a pagare resta dovuto, così un ciclo che
+intercetta i propri errori finisce comunque. L'unica voce che può cambiare è la
+copia di `aset`: l'interprete tiene gli argomenti di una chiamata un po' più a
+lungo, e può trovarne condiviso uno che qui non lo è.
+
+`prepared_tests.rs` esegue gli stessi programmi nei due modi e confronta valori,
+errori, pila delle chiamate e carburante. Resta una differenza voluta: se una
+primitiva dell'ospite chiama `Env::set_variable` sull'ambiente del chiamante con
+il nome di una variabile locale di uno scope più esterno della stessa funzione,
+qui assegna quella variabile invece di legarne una nuova.
 
 == La pila delle chiamate per i backtrace <backtrace>
 
@@ -2641,6 +2723,7 @@ d'ordine.
 pub trait LispContext: Clone + PartialEq + Debug + Send + Sync + 'static {
     fn consume_fuel(&self, amount: u32) -> Result<(), EvalError<Self>> { Ok(()) }
     fn cache_macro_expansions(&self) -> bool { false }
+    fn prepares_closures(&self) -> bool { true }
     fn log_diagnostic(&self, msg: &str) {}
     fn load_kernel(&self, root: &Env<Self>, key: &str) -> Option<Vec<u8>> { None }
     fn save_kernel(&self, root: &Env<Self>, key: &str, bytes: &[u8]) {}
@@ -2669,6 +2752,7 @@ esistono proprio per `spawn`.
   header: ([Metodo], [Quando lo chiama l'interprete], [Che cosa fa l'editor]),
   [`consume_fuel(n)`], [a ogni passo (`n = 1`) e dalle primitive che scorrono liste], [scala il `FuelMeter` del compartimento `Runtime`; `OutOfFuel` se non basta],
   [`cache_macro_expansions`], [a ogni chiamata di macro (@chiamate)], [risponde `true`: ogni punto di chiamata espande una volta],
+  [`prepares_closures`], [a ogni chiamata di una chiusura (@preparate)], [il valore predefinito, `true`],
   [`log_diagnostic`], [errori nei thread di `spawn`, pulizie fallite, avvisi delle primitive], [scrive nel registro dell'editor (e nel file, se è attivo)],
   [`load_kernel`, `save_kernel`], [alla prima chiamata di un kernel, con la feature `native-kernels`: prima di compilarlo, e dopo (@kernel-salvati)], [un file per chiave, in una cartella dove può scrivere solo l'utente],
   [`with_unwind(pulizie)`], [attorno alle pulizie di `unwind-protect`, se ce ne sono], [`FuelMeter::with_unwind(100 000, pulizie)`],
@@ -3092,7 +3176,7 @@ kernel si prepara:
   header: ([], [Forme]),
   [Numeri], [`+ - * / mod % 1+ 1- abs min max sqrt expt floor ceiling truncate round`, `= < > <= >=`],
   [Booleani], [`t`, `nil`, `not`, `null`; ogni altro valore è vero],
-  [Vettori], [`make-vector`, `aref`, `vector-set`, `length`, `string-to-vector`],
+  [Vettori], [`make-vector`, `aref`, `vector-set`, `aset` su una variabile, `length`, `string-to-vector`],
   [Stringhe], [quelle degli argomenti: `length`, `string-to-vector`],
   [Controllo], [`progn if cond when unless and or let let* setq while dotimes`; un `while` solo dove il suo valore non serve],
   [Chiamate], [altri kernel, e macro la cui espansione usa solo ciò che è in questa tabella],
@@ -3116,7 +3200,8 @@ chiamante può essergliene rimasto poco.
 tradotto così un ciclo che riempie un vettore costerebbe il quadrato. Ogni
 variabile che tiene un vettore ha invece un posto (`Place`), e così ogni vettore
 che nasce da un'espressione; a un'espressione si dice dove lasciare il suo
-valore (`Goal`). `(setq v (vector-set v i x))` scrive perciò dentro `v`. Da un
+valore (`Goal`). `(setq v (vector-set v i x))` scrive perciò dentro `v`, e
+`expand.rs` riscrive in questo modo `(aset v i x)`. Da un
 posto a un altro un vettore si copia; se nessuna variabile lo tiene più, i due
 posti si scambiano e basta. Un argomento è una copia di quello di Lisp, e non
 si scrive mai in uno che il chiamante può rileggere.
@@ -3367,7 +3452,8 @@ Le funzioni di aiuto leggono gli argomenti in modo uniforme:
   [`(sort SEQUENZA PREDICATO)`], [Restituisce una nuova lista propria o un nuovo vettore. Il predicato indica se il primo elemento precede strettamente il secondo. Il merge sort iterativo conserva l'ordine dei pari e usa spazio lineare. Un simbolo viene risolto una volta. Ogni elemento e ogni confronto costano un'unità di carburante, oltre al costo del predicato. Gli errori e le uscite non locali interrompono subito l'ordinamento.],
   [`append`], [Concatena; l'ultimo argomento diventa la coda così com'è.],
   [`mapcar`, `mapc`, `apply`], [Accettano una lambda, una primitiva o un simbolo che nomina una funzione; chiamano con `call_callable`. `mapcar` e `mapc` scorrono anche un vettore.],
-  [`aref`, `vector-set`], [Un indice che non è un intero dentro il vettore segnala `args-out-of-range` con dati `(VETTORE INDICE)`; `elt` invece restituisce `nil`. `vector-set` restituisce una copia.],
+  [`aref`, `vector-set`], [Un indice che non è un intero dentro il vettore segnala `args-out-of-range` con dati `(VETTORE INDICE)`; `elt` invece restituisce `nil`. `vector-set` restituisce una copia; per cambiare il vettore di una variabile c'è `aset` (@aset).],
+  [`aref`, `seq-elt`, `elt`, `substring` su una stringa], [`aref` e `seq-elt` danno il codice del carattere, `elt` una stringa di un carattere. Una stringa è in UTF-8, dove trovare un carattere per numero vuol dire scorrerla. Per quelle oltre 64 byte ogni thread ricorda perciò le ultime quattro usate, con quanti caratteri hanno e dov'era l'ultimo cercato (`base/characters.rs`): in un testo ASCII l'accesso è immediato, altrimenti parte dal punto noto più vicino. Si pagano i byte letti davvero.],
   [`make-map`, `map-elt`, `map-insert`, `map-delete`], [Una chiave è una stringa o un simbolo, che vale per il suo nome, come nel lettore. `map-insert` e `map-delete` restituiscono una copia; l'argomento non cambia.],
   [`map-keys`, `map-values`, `map-pairs`, `map-do`, `map-apply`], [Ordine delle chiavi, stringhe comprese; un'unità di carburante per voce. Le chiavi arrivano come stringhe.],
   [`substring`], [Indici in caratteri, negativi contati dalla fine; `nil` vale il default. Come in Emacs, un indice non intero segnala `wrong-type-argument` con dati `(integerp INDICE)`, uno fuori dalla stringa, o `START` dopo `END`, `args-out-of-range` con dati `(STRINGA START END)`.],
@@ -3454,7 +3540,7 @@ codice da Emacs deve conoscerle.
   [`read`], [Solo da una stringa, che deve contenere un solo valore.], [Anche da buffer e marcatori; ignora ciò che segue il primo valore.],
   [JSON], [`false` e `null` sono i simboli `false` e `null`; `nil`, le liste e gli altri simboli non si scrivono; le chiavi escono ordinate.], [`:false` e `:null` per difetto, scelti con `:false-object` e `:null-object`; `nil` si scrive come `{}`; liste associative e plist diventano oggetti.],
   [`prin1-to-string`], [Rifiuta funzioni, atomi, fiber, infiniti, NaN e simboli che non si rileggono, segnalando `wrong-type-argument`.], [Scrive `#<...>` e non fallisce; i simboli si scrivono con `\` davanti ai caratteri speciali.],
-  [Vettori e mappe], [Immutabili: niente `aset`; `vector-set`, `map-insert` e `map-delete` restituiscono una copia. Gli elementi di `[...]` sono valutati.], [`aset` modifica sul posto; `map-delete` di map.el è distruttivo; `[...]` è una costante.],
+  [Vettori e mappe], [Sono valori: `vector-set`, `map-insert` e `map-delete` restituiscono una copia, e `aset` cambia la variabile, non ciò che altri tengono (@aset). Gli elementi di `[...]` sono valutati.], [`aset` modifica sul posto, agli occhi di tutti; `map-delete` di map.el è distruttivo; `[...]` è una costante.],
 )
 
 // ===========================================================================

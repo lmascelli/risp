@@ -77,12 +77,12 @@ fn primitive_ge<T: LispContext>(
 ///
 /// `f64::max` is the same, but leaves open which of 0 and -0 it gives, and the
 /// answer changes with the processor. A kernel has to give the same one.
-fn larger(a: f64, b: f64) -> f64 {
+pub(crate) fn larger(a: f64, b: f64) -> f64 {
     if a > b || b.is_nan() { a } else { b }
 }
 
 /// The smaller of A and B, as [`larger`].
-fn smaller(a: f64, b: f64) -> f64 {
+pub(crate) fn smaller(a: f64, b: f64) -> f64 {
     if a < b || b.is_nan() { a } else { b }
 }
 
