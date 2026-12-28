@@ -88,8 +88,9 @@ pub trait LispContext: Clone + PartialEq + std::fmt::Debug + Send + Sync + 'stat
         crate::eval::DEFAULT_EVAL_STACK_BUDGET
     }
 
-    /// Whether closures that are called often are resolved ahead of their
-    /// calls, which makes them run several times faster; true by default.
+    /// Whether closures that are called often, or that have a loop, are resolved
+    /// ahead of their calls, and the other loops ahead of their turns, which
+    /// makes them run several times faster; true by default.
     ///
     /// Nothing else changes: values, errors, call frames and fuel are those of
     /// the interpreter, except that copies made by `aset` can differ by one and
@@ -98,8 +99,8 @@ pub trait LispContext: Clone + PartialEq + std::fmt::Debug + Send + Sync + 'stat
     /// the name of a variable of an outer `let` of the same function, assigns
     /// that variable. A host that answers false has every form interpreted
     /// at every call, for instance to find out whether that is really so. It
-    /// is asked at each call. Closures are always interpreted for a host with
-    /// a [`Self::source_map`], which is told where each failure is.
+    /// is asked at each call and at each loop. Everything is interpreted for a
+    /// host with a [`Self::source_map`], which is told where each failure is.
     fn prepares_closures(&self) -> bool {
         true
     }

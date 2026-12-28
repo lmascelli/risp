@@ -44,7 +44,8 @@ doubling N and then bisecting. It changes only with the depth guard or the
 evaluator's use of the stack.
 
 Closures are measured prepared, as programs run them: the warm-up calls them
-often enough. Forms evaluated outside a closure are always interpreted. A host
+often enough. Of the forms evaluated outside a closure, a loop is prepared each
+time, with the `let` around it, and the others are always interpreted. A host
 whose `prepares_closures` answers false measures the interpreter alone.
 
 ## Apply the same suite to A and B

@@ -1,15 +1,20 @@
 //! What a prepared closure does when it is called.
-use super::compile::{Binding, Call, Form, Handler, Loop, Node, One, Order, Place, Template, Two};
+use super::compile::{
+    Binding, Call, Form, Handler, Loop, Node, One, Order, Place, Spot, Template, Two, While,
+    compile_again, compile_form, has_loop,
+};
 use super::slots::{Position, Slots};
-use super::{Code, Frame, Prepared, Target, epoch, ready};
+use super::{Code, Frame, LEAST_TURNS, Prepared, Target, epoch, prepares, ready};
 use crate::base::resolve_function;
 use crate::environment::Name;
 use crate::eval::{EvalDepthGuard, EvalStep, call_interpreted, yield_is_permitted};
 use crate::store::store;
 use crate::types::LispPrimitive;
 use crate::{
-    Env, EvalError, Lambda, LispContext, LispExp, condition_matches, error_data, error_symbol, eval,
+    Env, EvalError, Lambda, LispContext, LispExp, LispVec, condition_matches, error_data,
+    error_symbol, eval,
 };
+use std::iter::Peekable;
 use std::ops::ControlFlow;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
@@ -18,7 +23,16 @@ use std::sync::{Arc, Weak};
 /// and at the end; in between, a loop pays by so many units at a time.
 const DEBT: u32 = 64;
 
-type Answer<T> = Result<LispExp<T>, EvalError<T>>;
+/// An error, in a box: it is three times a value, and with it in every answer
+/// none would fit in registers.
+type Failure<T> = Box<EvalError<T>>;
+
+type Answer<T> = Result<LispExp<T>, Failure<T>>;
+
+#[cold]
+fn boxed<T: LispContext>(error: EvalError<T>) -> Failure<T> {
+    Box::new(error)
+}
 
 /// How a run ends.
 enum End<T: LispContext> {
@@ -37,7 +51,7 @@ pub(crate) fn enter<T: LispContext>(
     framed: bool,
     args: Vec<LispExp<T>>,
     ctx: &T,
-) -> Result<EvalStep<T>, EvalError<T>> {
+) -> Result<EvalStep<T>, Failure<T>> {
     let _depth = EvalDepthGuard::enter(ctx)?;
     let mut end = run(lambda, code, framed, args, ctx);
     loop {
@@ -49,7 +63,7 @@ pub(crate) fn enter<T: LispContext>(
         };
         end = match ready(&next, ctx) {
             Some(code) => run(&next, code, true, args, ctx),
-            None => return call_interpreted(&next, &args, ctx, false),
+            None => return call_interpreted(&next, &args, ctx, false).map_err(boxed),
         };
     }
 }
@@ -59,7 +73,7 @@ pub(crate) fn call<T: LispContext>(
     lambda: &Arc<Lambda<T>>,
     args: &[LispExp<T>],
     ctx: &T,
-) -> Option<Answer<T>> {
+) -> Option<Result<LispExp<T>, EvalError<T>>> {
     let code = ready(lambda, ctx)?;
     // Somebody lets the first form of the body suspend: only the interpreter
     // takes that into account.
@@ -68,14 +82,101 @@ pub(crate) fn call<T: LispContext>(
     }
     let mut values = Vec::with_capacity(code.slots.max(args.len()));
     values.extend_from_slice(args);
-    Some(finish(enter(lambda, code, false, values, ctx), ctx))
+    let answer = finish(enter(lambda, code, false, values, ctx), ctx);
+    Some(answer.map_err(|error| *error))
+}
+
+/// What a form that is in no prepared closure comes to, if it was resolved.
+type InPlace<T> = Option<Result<EvalStep<T>, EvalError<T>>>;
+
+/// Do the turns that remain of FORM, a `while` that has made TURNS and passed
+/// the test for the next. VALUE is that of the last.
+#[inline(never)]
+pub(crate) fn rest_of_while<T: LispContext>(
+    form: &Arc<LispVec<T>>,
+    turns: usize,
+    value: &mut LispExp<T>,
+    env: &Arc<Env<T>>,
+    ctx: &T,
+) -> InPlace<T> {
+    if turns + 1 != turns_needed(env) || !prepares(ctx) {
+        return None;
+    }
+    in_place(form, env, ctx, |run, node| match node {
+        Node::While(parts) => {
+            let value = std::mem::replace(value, LispExp::nil());
+            Some(run.value_of_while(parts, Some(value)))
+        }
+        _ => None,
+    })
+}
+
+/// Do FORM, a `dolist` or `dotimes`, on ITEMS.
+#[inline(never)]
+pub(crate) fn loop_on<T: LispContext, I: Iterator<Item = LispExp<T>>>(
+    form: &Arc<LispVec<T>>,
+    items: impl Fn() -> I,
+    env: &Arc<Env<T>>,
+    ctx: &T,
+) -> InPlace<T> {
+    if !prepares(ctx) || items().nth(turns_needed(env) - 1).is_none() {
+        return None;
+    }
+    in_place(form, env, ctx, |run, node| match node {
+        Node::Dolist(parts) | Node::Dotimes(parts) => Some(run.each(parts, items())),
+        _ => None,
+    })
+}
+
+/// Evaluate FORM, a `let` or `let*`, if it is at the top of a program and has a
+/// loop: most often it is there for the variables of that.
+#[inline(never)]
+pub(crate) fn let_with_loop<T: LispContext>(
+    form: &Arc<LispVec<T>>,
+    env: &Arc<Env<T>>,
+    ctx: &T,
+) -> InPlace<T> {
+    if env.parent().is_some() || !prepares(ctx) || !has_loop(form.get(2..)?, 0) {
+        return None;
+    }
+    in_place(form, env, ctx, |run, node| match node {
+        Node::Let(bindings, body) => Some(run.value_of_let(bindings, body)),
+        Node::LetSeq(bindings, seen, body) => Some(run.value_of_let_seq(bindings, *seen, body)),
+        _ => None,
+    })
+}
+
+/// How many turns a loop in ENV has to have ahead of it to be resolved. At the
+/// top of a program it is done once: whatever that costs, it costs once.
+fn turns_needed<T: LispContext>(env: &Env<T>) -> usize {
+    match env.parent() {
+        None => 1,
+        Some(_) => LEAST_TURNS,
+    }
+}
+
+/// Resolve FORM for this time only, and do WHAT with its node, right in ENV: what
+/// is bound there by name is bound in ENV, as if this were the interpreter.
+fn in_place<T: LispContext>(
+    form: &Arc<LispVec<T>>,
+    env: &Arc<Env<T>>,
+    ctx: &T,
+    what: impl FnOnce(&mut Run<'_, T>, &Node<T>) -> Option<Answer<T>>,
+) -> InPlace<T> {
+    let code = compile_form(&LispExp::Form(form.clone()), env, epoch(), ctx);
+    let slots = Slots::new(Vec::new(), code.slots);
+    let mut run = Run::new(ctx, &code, slots, env.clone());
+    run.inner.given = true;
+    let answer = what(&mut run, &code.body[0])?;
+    let answer = run.pay().and(answer);
+    Some(answer.map(EvalStep::Done).map_err(|error| *error))
 }
 
 #[inline(never)]
-fn finish<T: LispContext>(step: Result<EvalStep<T>, EvalError<T>>, ctx: &T) -> Answer<T> {
+fn finish<T: LispContext>(step: Result<EvalStep<T>, Failure<T>>, ctx: &T) -> Answer<T> {
     match step {
         Ok(EvalStep::Done(value)) => Ok(value),
-        Ok(EvalStep::TailCall(form, env)) => eval(&form, env, ctx),
+        Ok(EvalStep::TailCall(form, env)) => eval(&form, env, ctx).map_err(boxed),
         Err(error) => Err(error),
     }
 }
@@ -110,28 +211,13 @@ fn run<T: LispContext>(
     framed: bool,
     mut args: Vec<LispExp<T>>,
     ctx: &T,
-) -> Result<End<T>, EvalError<T>> {
+) -> Result<End<T>, Failure<T>> {
     let simple = lambda.optionals.is_empty() && lambda.rest.is_none();
     if !simple || args.len() != lambda.params.len() {
         parameters(lambda, &mut args)?;
     }
-    let mut run = Run {
-        ctx,
-        code,
-        slots: Slots::new(args, code.slots),
-        scope: lambda.env.clone(),
-        added: 0,
-        inner: Inner { added: 0, kept: 0 },
-        kept: Kept {
-            scopes: Vec::new(),
-            count: 0,
-            most: 64,
-        },
-        frame: None,
-        owed: 0,
-        epoch: code.epoch.load(Ordering::Acquire),
-        outdated: false,
-    };
+    let slots = Slots::new(args, code.slots);
+    let mut run = Run::new(ctx, code, slots, lambda.env.clone());
     let end = run.body(framed);
     // What a failed run did has its price too. If there is no fuel for that,
     // the interpreter would not have come as far as the failure.
@@ -152,6 +238,8 @@ struct Inner {
     added: usize,
     /// How many were kept before it.
     kept: usize,
+    /// Whether it is the one that the run was given, and none of the code's.
+    given: bool,
 }
 
 /// The scopes lent that something kept.
@@ -185,6 +273,16 @@ struct Run<'c, T: LispContext> {
     outdated: bool,
 }
 
+impl<T: LispContext> Default for Kept<T> {
+    fn default() -> Self {
+        Self {
+            scopes: Vec::new(),
+            count: 0,
+            most: 64,
+        }
+    }
+}
+
 impl<T: LispContext> Kept<T> {
     fn push(&mut self, scope: &Arc<Env<T>>) {
         if self.scopes.len() >= self.most {
@@ -197,20 +295,52 @@ impl<T: LispContext> Kept<T> {
 }
 
 impl<'c, T: LispContext> Run<'c, T> {
+    fn new(ctx: &'c T, code: &'c Code<T>, slots: Slots<T>, scope: Arc<Env<T>>) -> Self {
+        Self {
+            ctx,
+            code,
+            slots,
+            scope,
+            added: 0,
+            inner: Inner {
+                added: 0,
+                kept: 0,
+                given: false,
+            },
+            kept: Kept::default(),
+            frame: None,
+            owed: 0,
+            epoch: code.epoch.load(Ordering::Acquire),
+            outdated: false,
+        }
+    }
+
     // ------------------------------------------------------------- the host
 
     /// What cannot be paid stays owed. So a loop whose body handles its own
     /// failures, this one among them, ends all the same.
-    fn pay(&mut self) -> Result<(), EvalError<T>> {
+    fn pay(&mut self) -> Result<(), Failure<T>> {
         if self.owed > 0 {
-            self.ctx.consume_fuel(self.owed)?;
+            if let Err(error) = self.ctx.consume_fuel(self.owed) {
+                self.pay_what_it_can();
+                return Err(boxed(error));
+            }
             self.owed = 0;
         }
         Ok(())
     }
 
+    /// Leave no fuel when there is too little: the interpreter pays for one step
+    /// at a time, and fails when there is none.
+    #[cold]
+    fn pay_what_it_can(&mut self) {
+        while self.owed > 1 && self.ctx.consume_fuel(1).is_ok() {
+            self.owed -= 1;
+        }
+    }
+
     #[inline]
-    fn pay_sometimes(&mut self) -> Result<(), EvalError<T>> {
+    fn pay_sometimes(&mut self) -> Result<(), Failure<T>> {
         if self.owed < DEBT {
             return Ok(());
         }
@@ -220,6 +350,9 @@ impl<'c, T: LispContext> Run<'c, T> {
     /// Lend the variables visible at AT, as a scope. To be followed by
     /// [`Self::take_back`], once the borrower has returned.
     fn lend(&mut self, at: Position) -> Arc<Env<T>> {
+        if self.inner.given {
+            return self.scope.clone();
+        }
         let env = self.frame.get_or_insert_with(|| {
             Env::with_frame(&self.scope, Frame::new(self.code.locals.clone()))
         });
@@ -234,6 +367,9 @@ impl<'c, T: LispContext> Run<'c, T> {
     /// The variables come back from the scope that was lent, or stay there if
     /// something keeps it, and the run finds them there.
     fn take_back(&mut self) {
+        if self.inner.given {
+            return self.look_at_definitions();
+        }
         let mut env = self.frame.take().expect("a scope was lent");
         if let Some(lent) = Arc::get_mut(&mut env) {
             let frame = lent.frame().expect("it was lent with one");
@@ -276,6 +412,7 @@ impl<'c, T: LispContext> Run<'c, T> {
         let inner = Inner {
             added: self.added,
             kept: self.kept.count,
+            given: false,
         };
         std::mem::replace(&mut self.inner, inner)
     }
@@ -312,7 +449,7 @@ impl<'c, T: LispContext> Run<'c, T> {
 
     // ------------------------------------------------------------ sequences
 
-    fn body(&mut self, framed: bool) -> Result<End<T>, EvalError<T>> {
+    fn body(&mut self, framed: bool) -> Result<End<T>, Failure<T>> {
         let last = self.leading(&self.code.body)?;
         if framed {
             self.ctx.pop_call_frame();
@@ -322,7 +459,7 @@ impl<'c, T: LispContext> Run<'c, T> {
 
     /// Evaluate all of NODES but the last, and return that.
     #[inline]
-    fn leading<'n>(&mut self, nodes: &'n [Node<T>]) -> Result<Option<&'n Node<T>>, EvalError<T>> {
+    fn leading<'n>(&mut self, nodes: &'n [Node<T>]) -> Result<Option<&'n Node<T>>, Failure<T>> {
         let Some((last, leading)) = nodes.split_last() else {
             return Ok(None);
         };
@@ -341,14 +478,14 @@ impl<'c, T: LispContext> Run<'c, T> {
     }
 
     #[inline]
-    fn end_with(&mut self, last: Option<&Node<T>>) -> Result<End<T>, EvalError<T>> {
+    fn end_with(&mut self, last: Option<&Node<T>>) -> Result<End<T>, Failure<T>> {
         match last {
             Some(last) => self.end(last),
             None => Ok(End::Value(LispExp::nil())),
         }
     }
 
-    fn end_with_all(&mut self, nodes: &[Node<T>]) -> Result<End<T>, EvalError<T>> {
+    fn end_with_all(&mut self, nodes: &[Node<T>]) -> Result<End<T>, Failure<T>> {
         let last = self.leading(nodes)?;
         self.end_with(last)
     }
@@ -361,7 +498,7 @@ impl<'c, T: LispContext> Run<'c, T> {
 
     /// Evaluate NODE for its effect.
     #[inline]
-    fn act(&mut self, node: &Node<T>) -> Result<(), EvalError<T>> {
+    fn act(&mut self, node: &Node<T>) -> Result<(), Failure<T>> {
         match node {
             Node::Constant(_) | Node::Local(_) => {
                 self.owed += 1;
@@ -385,7 +522,7 @@ impl<'c, T: LispContext> Run<'c, T> {
     }
 
     #[inline(never)]
-    fn act_all(&mut self, nodes: &[Node<T>]) -> Result<(), EvalError<T>> {
+    fn act_all(&mut self, nodes: &[Node<T>]) -> Result<(), Failure<T>> {
         for node in nodes {
             self.act(node)?;
         }
@@ -393,19 +530,19 @@ impl<'c, T: LispContext> Run<'c, T> {
     }
 
     #[inline(never)]
-    fn set(&mut self, place: &Place, node: &Node<T>) -> Result<(), EvalError<T>> {
+    fn set(&mut self, place: &Place, node: &Node<T>) -> Result<(), Failure<T>> {
         let value = self.value(node)?;
         self.assign(place, value);
         Ok(())
     }
 
     #[inline(never)]
-    fn discard(&mut self, node: &Node<T>) -> Result<(), EvalError<T>> {
+    fn discard(&mut self, node: &Node<T>) -> Result<(), Failure<T>> {
         self.value(node).map(drop)
     }
 
     /// Whether NODE is non-nil.
-    fn test(&mut self, node: &Node<T>) -> Result<bool, EvalError<T>> {
+    fn test(&mut self, node: &Node<T>) -> Result<bool, Failure<T>> {
         match node {
             Node::Local(slot) => {
                 self.owed += 1;
@@ -433,7 +570,7 @@ impl<'c, T: LispContext> Run<'c, T> {
 
     /// Whether all of NODES are non-nil, or ALL is false and one of them is.
     #[inline(never)]
-    fn test_all(&mut self, nodes: &[Node<T>], all: bool) -> Result<bool, EvalError<T>> {
+    fn test_all(&mut self, nodes: &[Node<T>], all: bool) -> Result<bool, Failure<T>> {
         for node in nodes {
             if self.test(node)? != all {
                 return Ok(!all);
@@ -449,7 +586,7 @@ impl<'c, T: LispContext> Run<'c, T> {
         a: &Node<T>,
         b: &Node<T>,
         call: &Call<T>,
-    ) -> Result<bool, EvalError<T>> {
+    ) -> Result<bool, Failure<T>> {
         let a = self.value(a)?;
         let b = self.value(b)?;
         if let Some(truth) = self.comparison(two, &a, &b) {
@@ -459,18 +596,23 @@ impl<'c, T: LispContext> Run<'c, T> {
     }
 
     #[inline(never)]
-    fn test_value(&mut self, node: &Node<T>) -> Result<bool, EvalError<T>> {
+    fn test_value(&mut self, node: &Node<T>) -> Result<bool, Failure<T>> {
         self.value(node).map(|value| value.is_truthy())
     }
 
     /// Evaluate NODE as the last of the closure: a call ends the run, so that
     /// a loop made of calls takes no stack.
-    fn end(&mut self, node: &Node<T>) -> Result<End<T>, EvalError<T>> {
+    fn end(&mut self, node: &Node<T>) -> Result<End<T>, Failure<T>> {
         match node {
             Node::Then(node) => {
                 self.owed += 1;
                 self.end(node)
             }
+            Node::Macro(parts) if !self.outdated => {
+                self.owed += 1;
+                self.end(&parts.0)
+            }
+            Node::Macro(parts) => self.end_with_form(&parts.1),
             Node::If(parts) => {
                 self.owed += 1;
                 let branch = self.branch(parts)?;
@@ -520,12 +662,12 @@ impl<'c, T: LispContext> Run<'c, T> {
     }
 
     #[inline(never)]
-    fn end_with_value(&mut self, node: &Node<T>) -> Result<End<T>, EvalError<T>> {
+    fn end_with_value(&mut self, node: &Node<T>) -> Result<End<T>, Failure<T>> {
         self.value(node).map(End::Value)
     }
 
     #[inline(never)]
-    fn end_with_clause(&mut self, node: &Node<T>) -> Result<End<T>, EvalError<T>> {
+    fn end_with_clause(&mut self, node: &Node<T>) -> Result<End<T>, Failure<T>> {
         match self.clause(node)? {
             ControlFlow::Break(value) => Ok(End::Value(value)),
             ControlFlow::Continue(body) => self.end_with_all(body),
@@ -533,7 +675,7 @@ impl<'c, T: LispContext> Run<'c, T> {
     }
 
     #[inline(never)]
-    fn end_with_first(&mut self, nodes: &[Node<T>]) -> Result<End<T>, EvalError<T>> {
+    fn end_with_first(&mut self, nodes: &[Node<T>]) -> Result<End<T>, Failure<T>> {
         let (last, tests) = nodes.split_last().expect("there is one at least");
         for test in tests {
             let value = self.value(test)?;
@@ -550,7 +692,7 @@ impl<'c, T: LispContext> Run<'c, T> {
         slot: Option<usize>,
         body: &Node<T>,
         handlers: &[Handler<T>],
-    ) -> Result<End<T>, EvalError<T>> {
+    ) -> Result<End<T>, Failure<T>> {
         match self.handler(slot, body, handlers)? {
             ControlFlow::Break(value) => Ok(End::Value(value)),
             ControlFlow::Continue(body) => {
@@ -561,13 +703,13 @@ impl<'c, T: LispContext> Run<'c, T> {
     }
 
     #[inline(never)]
-    fn end_with_form(&mut self, form: &Form<T>) -> Result<End<T>, EvalError<T>> {
+    fn end_with_form(&mut self, form: &Form<T>) -> Result<End<T>, Failure<T>> {
         self.note_expansion(form);
         Ok(End::Form(form.form.clone(), self.lend(form.at)))
     }
 
     #[inline(never)]
-    fn end_with_call(&mut self, call: &Call<T>) -> Result<End<T>, EvalError<T>> {
+    fn end_with_call(&mut self, call: &Call<T>) -> Result<End<T>, Failure<T>> {
         if !matches!(call.target, Target::Closure(_) | Target::Unknown) {
             return self.call(call).map(End::Value);
         }
@@ -600,6 +742,8 @@ impl<'c, T: LispContext> Run<'c, T> {
             Node::Local(slot) => Ok(self.slots.get(*slot)),
             Node::Variable(name) => self.variable(name),
             Node::Then(node) => self.value(node),
+            Node::Macro(parts) if !self.outdated => self.value(&parts.0),
+            Node::Macro(parts) => self.value_of_form(&parts.1),
             Node::Set(set) => self.value_of_set(&set.0, &set.1),
             Node::SetAll(sets) => self.value_of_sets(sets),
             Node::Store(parts) => self.store(&parts.0, &parts.1, &parts.2),
@@ -620,7 +764,7 @@ impl<'c, T: LispContext> Run<'c, T> {
             Node::Prog(kept, nodes) => self.value_among(*kept, nodes),
             Node::Let(bindings, body) => self.value_of_let(bindings, body),
             Node::LetSeq(bindings, seen, body) => self.value_of_let_seq(bindings, *seen, body),
-            Node::While(parts) => self.value_of_while(&parts.0, &parts.1),
+            Node::While(parts) => self.value_of_while(parts, None),
             Node::Dolist(parts) => self.dolist(parts),
             Node::Dotimes(parts) => self.dotimes(parts),
             Node::Vector(nodes) => self.vector(nodes),
@@ -650,7 +794,7 @@ impl<'c, T: LispContext> Run<'c, T> {
     fn branch<'n>(
         &mut self,
         parts: &'n (Node<T>, Vec<Node<T>>, Vec<Node<T>>),
-    ) -> Result<&'n [Node<T>], EvalError<T>> {
+    ) -> Result<&'n [Node<T>], Failure<T>> {
         let (test, then, other) = parts;
         Ok(if self.test(test)? { then } else { other })
     }
@@ -743,19 +887,27 @@ impl<'c, T: LispContext> Run<'c, T> {
         result
     }
 
+    /// The turns of a `while` from here on. UNDER_WAY is the value of the last
+    /// one, if the test for the next has been passed.
     #[inline(never)]
-    fn value_of_while(&mut self, test: &Node<T>, body: &[Node<T>]) -> Answer<T> {
-        let Some((last, leading)) = body.split_last() else {
-            while self.test(test)? {
-                self.pay_sometimes()?;
+    fn value_of_while(&mut self, parts: &While<T>, under_way: Option<LispExp<T>>) -> Answer<T> {
+        let body = parts.body.split_last();
+        let mut late = 0;
+        let mut tested = under_way.is_some();
+        let mut value = under_way.unwrap_or_else(LispExp::nil);
+        while tested || self.test(&parts.test)? {
+            if self.is_late(&parts.spot, &mut late) {
+                return self.go_on(&parts.spot, |run, node| match node {
+                    Node::While(parts) => run.value_of_while(parts, Some(value)),
+                    _ => unreachable!("it is the same loop"),
+                });
             }
-            return Ok(LispExp::nil());
-        };
-        let mut value = LispExp::nil();
-        while self.test(test)? {
+            tested = false;
             self.pay_sometimes()?;
-            self.act_all(leading)?;
-            value = self.value(last)?;
+            if let Some((last, leading)) = body {
+                self.act_all(leading)?;
+                value = self.value(last)?;
+            }
         }
         Ok(value)
     }
@@ -814,7 +966,7 @@ impl<'c, T: LispContext> Run<'c, T> {
     fn variable(&self, name: &Name) -> Answer<T> {
         self.scope
             .variable(name)
-            .ok_or_else(|| EvalError::UnboundVariable(name.to_string()))
+            .ok_or_else(|| boxed(EvalError::UnboundVariable(name.to_string())))
     }
 
     fn assign(&mut self, place: &Place, value: LispExp<T>) {
@@ -861,7 +1013,7 @@ impl<'c, T: LispContext> Run<'c, T> {
         }
     }
 
-    fn bind(&mut self, bindings: &[Binding<T>]) -> Result<(), EvalError<T>> {
+    fn bind(&mut self, bindings: &[Binding<T>]) -> Result<(), Failure<T>> {
         for binding in bindings {
             let value = self.initial(binding)?;
             self.slots.bind(binding.slot, value);
@@ -871,7 +1023,7 @@ impl<'c, T: LispContext> Run<'c, T> {
 
     /// Bind one after the other. If they can be SEEN meanwhile, each is
     /// unbound until its turn, and then gets its value where it is.
-    fn bind_in_turn(&mut self, bindings: &[Binding<T>], seen: bool) -> Result<(), EvalError<T>> {
+    fn bind_in_turn(&mut self, bindings: &[Binding<T>], seen: bool) -> Result<(), Failure<T>> {
         if !seen {
             return self.bind(bindings);
         }
@@ -896,7 +1048,7 @@ impl<'c, T: LispContext> Run<'c, T> {
     // --------------------------------------------------------- control forms
 
     /// What a `cond` comes to.
-    fn clause<'n>(&mut self, node: &'n Node<T>) -> Result<Chosen<'n, T>, EvalError<T>> {
+    fn clause<'n>(&mut self, node: &'n Node<T>) -> Result<Chosen<'n, T>, Failure<T>> {
         let Node::Cond(clauses) = node else {
             unreachable!("only a `cond` has clauses");
         };
@@ -914,28 +1066,54 @@ impl<'c, T: LispContext> Run<'c, T> {
         Ok(ControlFlow::Break(LispExp::nil()))
     }
 
+    /// Before a turn of the loop at SPOT, whether to go on with better code: the
+    /// macros in it have been expanded, or what it calls has been redefined.
+    /// LATE counts the turns for which that was so.
+    #[inline]
+    fn is_late(&self, spot: &Spot<T>, late: &mut u32) -> bool {
+        let improvable = spot.expands && self.code.improvable.load(Ordering::Relaxed);
+        if !improvable && !self.outdated {
+            return false;
+        }
+        *late += 1;
+        *late >= spot.patience
+    }
+
+    /// Resolve the loop at SPOT, which is under way, again, and do REST in a
+    /// run with that code and all that this one has.
+    #[inline(never)]
+    fn go_on<R>(&mut self, spot: &Spot<T>, rest: impl FnOnce(&mut Run<'_, T>, &Node<T>) -> R) -> R {
+        let code = compile_again(spot, &self.code.locals, &self.scope, epoch(), self.ctx);
+        let mut slots = std::mem::replace(&mut self.slots, Slots::none());
+        slots.make_room(code.slots);
+        let mut run = Run {
+            added: self.added,
+            inner: self.inner,
+            kept: std::mem::take(&mut self.kept),
+            owed: self.owed,
+            ..Run::new(self.ctx, &code, slots, self.scope.clone())
+        };
+        let result = rest(&mut run, &code.body[0]);
+        self.slots = run.slots;
+        self.scope = run.scope;
+        self.added = run.added;
+        self.kept = run.kept;
+        self.owed = run.owed;
+        self.look_at_definitions();
+        result
+    }
+
     #[inline(never)]
     fn dolist(&mut self, parts: &Loop<T>) -> Answer<T> {
         let list = self.value(&parts.over)?;
         if !matches!(list, LispExp::Cons(_)) && !list.is_nil() {
-            return Err(EvalError::WrongArgumentType {
+            return Err(boxed(EvalError::WrongArgumentType {
                 expected: "List".into(),
                 got: list,
-            });
+            }));
         }
         self.slots.bind(parts.slot, LispExp::nil());
-        let outer = self.enter_scope();
-        let mut turns = Ok(());
-        for item in list.iter() {
-            turns = self.next_turn(parts.slot, item);
-            if turns.is_ok() {
-                turns = self.act_all(&parts.body);
-            }
-            if turns.is_err() {
-                break;
-            }
-        }
-        self.end_loop(parts, outer, turns)
+        self.each(parts, list.iter())
     }
 
     #[inline(never)]
@@ -943,43 +1121,21 @@ impl<'c, T: LispContext> Run<'c, T> {
         let count = match self.value(&parts.over)? {
             LispExp::Number(count) => count as i64,
             got => {
-                return Err(EvalError::WrongArgumentType {
+                return Err(boxed(EvalError::WrongArgumentType {
                     expected: "Number".into(),
                     got,
-                });
+                }));
             }
         };
         self.slots.bind(parts.slot, LispExp::number(0.0));
+        self.each(parts, (0..count).map(|i| LispExp::number(i as f64)))
+    }
+
+    /// The loop on ITEMS, in a scope that has its variable.
+    #[inline]
+    fn each(&mut self, parts: &Loop<T>, items: impl Iterator<Item = LispExp<T>>) -> Answer<T> {
         let outer = self.enter_scope();
-        let mut turns = Ok(());
-        for i in 0..count.max(0) {
-            turns = self.next_turn(parts.slot, LispExp::number(i as f64));
-            if turns.is_ok() {
-                turns = self.act_all(&parts.body);
-            }
-            if turns.is_err() {
-                break;
-            }
-        }
-        self.end_loop(parts, outer, turns)
-    }
-
-    /// Begin a turn of a loop. Its variable is the same in all the turns.
-    #[inline(never)]
-    fn next_turn(&mut self, slot: usize, value: LispExp<T>) -> Result<(), EvalError<T>> {
-        self.owed += 1;
-        self.pay_sometimes()?;
-        self.slots.set(slot, value);
-        Ok(())
-    }
-
-    #[inline(never)]
-    fn end_loop(
-        &mut self,
-        parts: &Loop<T>,
-        outer: Inner,
-        turns: Result<(), EvalError<T>>,
-    ) -> Answer<T> {
+        let turns = self.turns(parts, &mut items.peekable());
         let result = match (turns, &parts.result) {
             (Err(error), _) => Err(error),
             (Ok(()), Some(result)) => self.value(result),
@@ -988,6 +1144,29 @@ impl<'c, T: LispContext> Run<'c, T> {
         self.leave_scope(outer);
         self.slots.unbind(parts.slot);
         result
+    }
+
+    /// The turns of a loop from here on. Its variable is the same in all.
+    #[inline(never)]
+    fn turns<I: Iterator<Item = LispExp<T>>>(
+        &mut self,
+        parts: &Loop<T>,
+        items: &mut Peekable<I>,
+    ) -> Result<(), Failure<T>> {
+        let mut late = 0;
+        while let Some(item) = items.next() {
+            self.owed += 1;
+            self.pay_sometimes()?;
+            self.slots.set(parts.slot, item);
+            self.act_all(&parts.body)?;
+            if self.is_late(&parts.spot, &mut late) && items.peek().is_some() {
+                return self.go_on(&parts.spot, |run, node| match node {
+                    Node::Dolist(parts) | Node::Dotimes(parts) => run.turns(parts, items),
+                    _ => unreachable!("it is the same loop"),
+                });
+            }
+        }
+        Ok(())
     }
 
     #[inline(never)]
@@ -1004,20 +1183,19 @@ impl<'c, T: LispContext> Run<'c, T> {
         let mut clean_up = || {
             let mut failure = None;
             for cleanup in cleanups {
-                if let Err(error) = self.act(cleanup) {
+                let done = self.act(cleanup);
+                if let Err(error) = self.pay().and(done) {
                     failure.get_or_insert(error);
                 }
             }
-            match self.pay() {
-                Err(error) => failure.or(Some(error)),
-                Ok(()) => failure,
-            }
+            failure
         };
         let failure = match cleanups {
             [] => None,
             _ => ctx.with_unwind(&mut clean_up),
         };
-        self.owed += owed;
+        // What the cleanups could not pay was their failure, not the body's.
+        self.owed = owed;
         ctx.truncate_call_frames(depth_after_body);
         match (result, failure) {
             (Err(error), Some(cleanup)) => {
@@ -1036,10 +1214,13 @@ impl<'c, T: LispContext> Run<'c, T> {
         let tag = self.value(tag)?;
         let depth_before = self.ctx.call_frame_depth();
         match self.all(body) {
-            Err(EvalError::Throw { tag: thrown, value }) if thrown == tag => {
-                self.ctx.truncate_call_frames(depth_before);
-                Ok(value)
-            }
+            Err(error) => match *error {
+                EvalError::Throw { tag: thrown, value } if thrown == tag => {
+                    self.ctx.truncate_call_frames(depth_before);
+                    Ok(value)
+                }
+                error => Err(boxed(error)),
+            },
             result => result,
         }
     }
@@ -1051,12 +1232,14 @@ impl<'c, T: LispContext> Run<'c, T> {
         slot: Option<usize>,
         body: &Node<T>,
         handlers: &'n [Handler<T>],
-    ) -> Result<Chosen<'n, T>, EvalError<T>> {
+    ) -> Result<Chosen<'n, T>, Failure<T>> {
         self.owed += 1;
         let depth_before = self.ctx.call_frame_depth();
         let error = match self.value(body) {
             Ok(value) => return Ok(ControlFlow::Break(value)),
-            Err(error @ (EvalError::Throw { .. } | EvalError::YieldNotAllowed)) => {
+            Err(error)
+                if matches!(*error, EvalError::Throw { .. } | EvalError::YieldNotAllowed) =>
+            {
                 return Err(error);
             }
             Err(error) => error,
@@ -1086,7 +1269,7 @@ impl<'c, T: LispContext> Run<'c, T> {
         let result = eval(&form.form, env, self.ctx);
         self.take_back();
         self.look_for_slots();
-        result
+        result.map_err(boxed)
     }
 
     /// After this, a macro will have an expansion for the next version.
@@ -1096,7 +1279,7 @@ impl<'c, T: LispContext> Run<'c, T> {
         }
     }
 
-    fn values(&mut self, call: &Call<T>) -> Result<Vec<LispExp<T>>, EvalError<T>> {
+    fn values(&mut self, call: &Call<T>) -> Result<Vec<LispExp<T>>, Failure<T>> {
         let room = call.room.load(Ordering::Relaxed);
         let mut args = Vec::with_capacity(call.args.len().max(room));
         for arg in &call.args {
@@ -1155,7 +1338,7 @@ impl<'c, T: LispContext> Run<'c, T> {
         match &call.target {
             _ if self.outdated => self.call_again(call, args),
             Target::Plain(_) | Target::Primitive(_) => self.primitive(call, &args),
-            Target::Native(callback) => self.native(call, &**callback, &args),
+            Target::Native(native) => self.native(call, &native.callback, &args),
             Target::Closure(_) | Target::Unknown => self.call_again(call, args),
         }
     }
@@ -1177,11 +1360,11 @@ impl<'c, T: LispContext> Run<'c, T> {
     ) -> Answer<T> {
         match callee {
             LispExp::Lambda(lambda) => self.closure(call, lambda, args),
-            LispExp::Primitive { pointer, .. } => self.host(call, &args, *pointer),
-            LispExp::Native { callback, .. } => self.native(call, &**callback, &args),
+            LispExp::Primitive(primitive) => self.host(call, &args, primitive.pointer),
+            LispExp::Native(native) => self.native(call, &native.callback, &args),
             _ => {
                 self.ctx.push_call_frame(&call.name);
-                Err(EvalError::UncorrectFunctionDefinition)
+                Err(boxed(EvalError::UncorrectFunctionDefinition))
             }
         }
     }
@@ -1200,7 +1383,7 @@ impl<'c, T: LispContext> Run<'c, T> {
                 call.expect_slots(code);
                 enter(callee, code, true, args, ctx)
             }
-            None => call_interpreted(callee, &args, ctx, false),
+            None => call_interpreted(callee, &args, ctx, false).map_err(boxed),
         };
         let result = finish(step, ctx);
         self.look_at_definitions();
@@ -1228,7 +1411,7 @@ impl<'c, T: LispContext> Run<'c, T> {
         if result.is_err() {
             self.ctx.push_call_frame(&call.name);
         }
-        result
+        result.map_err(boxed)
     }
 
     fn host(
@@ -1252,7 +1435,7 @@ impl<'c, T: LispContext> Run<'c, T> {
     fn lending(
         &mut self,
         call: &Call<T>,
-        callee: impl FnOnce(Arc<Env<T>>, &T) -> Answer<T>,
+        callee: impl FnOnce(Arc<Env<T>>, &T) -> Result<LispExp<T>, EvalError<T>>,
     ) -> Answer<T> {
         self.pay()?;
         self.ctx.push_call_frame(&call.name);
@@ -1262,7 +1445,7 @@ impl<'c, T: LispContext> Run<'c, T> {
         if result.is_ok() {
             self.ctx.pop_call_frame();
         }
-        result
+        result.map_err(boxed)
     }
 
     // ------------------------------------------------------------ operations

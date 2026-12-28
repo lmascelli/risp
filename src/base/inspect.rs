@@ -211,15 +211,18 @@ fn primitive_function_arglist<T: LispContext>(
         ctx.log_diagnostic(&format!("{err:?}"));
         return err;
     };
+    let documented = |doc: &str| {
+        let arguments = documented_arguments(doc);
+        LispExp::proper_list(
+            arguments
+                .map(|name| LispExp::string(name.to_string()))
+                .collect(),
+        )
+    };
     let lambda = match resolve_function(name, &env) {
         Ok(LispExp::Lambda(lambda)) => lambda,
-        Ok(LispExp::Primitive { doc, .. } | LispExp::Native { doc, .. }) => {
-            return Ok(LispExp::proper_list(
-                documented_arguments(&doc)
-                    .map(|argument| LispExp::string(argument.to_string()))
-                    .collect(),
-            ));
-        }
+        Ok(LispExp::Primitive(primitive)) => return Ok(documented(&primitive.doc)),
+        Ok(LispExp::Native(native)) => return Ok(documented(&native.doc)),
         Ok(_) => return Ok(nil!()),
         Err(_) => {
             ctx.log_diagnostic(&format!("{} names no function", name.as_str()));

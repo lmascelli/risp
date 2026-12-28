@@ -409,19 +409,19 @@ fn eval_step_permitted<T: LispContext>(
                         call_lambda(lambda, evaled_args, ctx, permitted)
                     }
 
-                    LispExp::Primitive { pointer, .. } => {
+                    LispExp::Primitive(primitive) => {
                         let mut evaled_args = Vec::with_capacity(list.len() - 1);
                         for arg in &list[1..] {
                             evaled_args.push(eval(arg, env.clone(), ctx)?);
                         }
 
                         ctx.push_call_frame("<primitive>");
-                        let result = pointer(&evaled_args, env.clone(), ctx)?;
+                        let result = (primitive.pointer)(&evaled_args, env.clone(), ctx)?;
                         ctx.pop_call_frame();
                         Ok(EvalStep::Done(result))
                     }
 
-                    LispExp::Native { callback, .. } => {
+                    LispExp::Native(native) => {
                         let mut evaled_args = Vec::with_capacity(list.len() - 1);
 
                         for arg in &list[1..] {
@@ -430,7 +430,7 @@ fn eval_step_permitted<T: LispContext>(
 
                         ctx.push_call_frame("<native>");
 
-                        let result = callback(&evaled_args, env.clone(), ctx)?;
+                        let result = (native.callback)(&evaled_args, env.clone(), ctx)?;
 
                         ctx.pop_call_frame();
                         Ok(EvalStep::Done(result))
@@ -470,7 +470,7 @@ fn call_lambda<T: LispContext>(
     permitted: bool,
 ) -> Result<EvalStep<T>, EvalError<T>> {
     if !permitted && let Some(code) = prepared::ready(lambda, ctx) {
-        return prepared::enter(lambda, code, true, args, ctx);
+        return prepared::enter(lambda, code, true, args, ctx).map_err(|error| *error);
     }
     call_interpreted(lambda, &args, ctx, permitted)
 }
@@ -628,7 +628,13 @@ fn eval_special_form_or_call_step<T: LispContext>(
             if !permitted {
                 // This loop has no resumable frame, so its body cannot yield.
                 let mut last_result = LispExp::nil();
+                let mut turns = 0;
                 loop {
+                    let rest = prepared::rest_of_while(form, turns, &mut last_result, &env, ctx);
+                    if let Some(step) = rest {
+                        return step;
+                    }
+                    turns += 1;
                     for exp in body {
                         last_result = eval(exp, env.clone(), ctx)?;
                     }
@@ -834,6 +840,9 @@ fn eval_special_form_or_call_step<T: LispContext>(
             if args.is_empty() {
                 return Err(EvalError::LetNoBindingsProvided);
             }
+            if !permitted && let Some(step) = prepared::let_with_loop(form, &env, ctx) {
+                return step;
+            }
 
             let mut values = Vec::new();
             if let LispExp::Form(bindings) = &args[0] {
@@ -858,6 +867,8 @@ fn eval_special_form_or_call_step<T: LispContext>(
         "let*" => {
             if args.is_empty() {
                 Err(EvalError::LetNoBindingsProvided)
+            } else if !permitted && let Some(step) = prepared::let_with_loop(form, &env, ctx) {
+                step
             } else {
                 let let_env = Env::new_child(&env);
                 if let LispExp::Form(bindings) = &args[0] {
@@ -1006,6 +1017,9 @@ fn eval_special_form_or_call_step<T: LispContext>(
                 }
             };
 
+            if let Some(step) = prepared::loop_on(form, || list_val.iter(), &env, ctx) {
+                return step;
+            }
             let loop_env = Env::new_child(&env);
             loop_env.bind_variable(var_name.clone(), LispExp::nil());
             let body = &args[1..];
@@ -1060,6 +1074,10 @@ fn eval_special_form_or_call_step<T: LispContext>(
                 });
             };
 
+            let numbers = || (0..count).map(|i| LispExp::number(i as f64));
+            if let Some(step) = prepared::loop_on(form, numbers, &env, ctx) {
+                return step;
+            }
             let loop_env = Env::new_child(&env);
             loop_env.bind_variable(var_name.clone(), LispExp::number(0.0));
             let body = &args[1..];
@@ -1607,12 +1625,12 @@ fn eval_function_call_step<T: LispContext>(
     ctx.push_call_frame(symbol.as_str());
     if let LispExp::Lambda(lambda) = func {
         call_lambda(&lambda, evaled_args, ctx, permitted)
-    } else if let LispExp::Primitive { pointer, doc: _ } = func {
-        let result = pointer(&evaled_args[..], env.clone(), ctx)?;
+    } else if let LispExp::Primitive(primitive) = func {
+        let result = (primitive.pointer)(&evaled_args[..], env.clone(), ctx)?;
         ctx.pop_call_frame();
         Ok(EvalStep::Done(result))
-    } else if let LispExp::Native { callback, .. } = func {
-        let result = callback(&evaled_args, env.clone(), ctx)?;
+    } else if let LispExp::Native(native) = func {
+        let result = (native.callback)(&evaled_args, env.clone(), ctx)?;
         ctx.pop_call_frame();
         Ok(EvalStep::Done(result))
     } else {

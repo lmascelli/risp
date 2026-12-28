@@ -7,7 +7,7 @@
 //! to run C goes through [`Loaded::enter`], a finalizer too; and
 //! [`Loaded::close`] succeeds only when nobody is inside.
 use super::{Finalizer, Innermost};
-use crate::{LispContext, LispExp, LispNative};
+use crate::{LispContext, LispExp, Native};
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -26,7 +26,7 @@ pub(super) struct Loaded<T: LispContext> {
 
 /// A function that a module made.
 struct Made<T: LispContext> {
-    function: Weak<LispNative<T>>,
+    function: Weak<Native<T>>,
     /// Freed with this, and so once: by the function when nothing holds it any
     /// more, or by the unloading of the module.
     _data: Data,
@@ -115,8 +115,8 @@ impl<T: LispContext> Loaded<T> {
             module: self.clone(),
             key,
         });
-        if let LispExp::Native { callback, .. } = &function {
-            let function = Arc::downgrade(callback);
+        if let LispExp::Native(native) = &function {
+            let function = Arc::downgrade(native);
             let _data = data;
             made.insert(key, Made { function, _data });
         }
@@ -125,14 +125,13 @@ impl<T: LispContext> Loaded<T> {
 
     /// What tells the functions of this module from any other value.
     pub(super) fn functions(&self) -> impl Fn(&LispExp<T>) -> bool + use<T> {
-        let address = |function: *const LispNative<T>| function.cast::<()>().addr();
         let made = self.made();
         let own: HashSet<usize> = made
             .values()
-            .map(|made| address(made.function.as_ptr()))
+            .map(|made| made.function.as_ptr().addr())
             .collect();
         move |value| match value {
-            LispExp::Native { callback, .. } => own.contains(&address(Arc::as_ptr(callback))),
+            LispExp::Native(native) => own.contains(&Arc::as_ptr(native).addr()),
             _ => false,
         }
     }

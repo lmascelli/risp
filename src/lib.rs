@@ -83,7 +83,7 @@ pub use source_map::{Location, SourceMap};
 use types::{
     ConsCell, ConsIter, FiberState, LispMap, LispVec, SharedAtom, SharedFiber, SharedThreadHandle,
 };
-pub use types::{FiberStatus, Frame, Lambda, LispNative, LispPrimitive};
+pub use types::{FiberStatus, Frame, Lambda, LispNative, LispPrimitive, Native, Primitive};
 pub use utils::{arity_between, exact_arity, some_arguments};
 use utils::{
     bind_lambda_args, condition_matches, data_to_form, error_data, error_symbol, is_container,

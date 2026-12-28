@@ -172,9 +172,10 @@ mod tests {
             for (budget, comparisons) in [(0, 0), (3, 0), (4, 0), (5, 1), (7, 3), (8, 4)] {
                 let (env, ctx) = fuel_env(budget);
                 let _scope = ctx.fuel.begin();
-                let LispExp::Primitive { pointer, .. } = env.get_function("sort").unwrap() else {
+                let LispExp::Primitive(primitive) = env.get_function("sort").unwrap() else {
                     panic!("sort is not a primitive");
                 };
+                let pointer = primitive.pointer;
                 let result = pointer(&[seq.clone(), LispExp::symbol("tick!".into())], env, &ctx);
                 assert_eq!(ctx.ticks.load(Ordering::Relaxed), comparisons);
                 if budget == 8 {
@@ -200,9 +201,10 @@ mod tests {
             ] {
                 let (env, ctx) = fuel_env(budget);
                 let _scope = ctx.fuel.begin();
-                let LispExp::Primitive { pointer, .. } = env.get_function(search).unwrap() else {
+                let LispExp::Primitive(primitive) = env.get_function(search).unwrap() else {
                     panic!("{search} is not a primitive");
                 };
+                let pointer = primitive.pointer;
                 let list =
                     LispExp::proper_list((1..=3).map(|n| LispExp::number(n as f64)).collect());
                 let result = pointer(&[LispExp::number(needle as f64), list], env.clone(), &ctx);
@@ -235,9 +237,10 @@ mod tests {
             ] {
                 let (env, ctx) = fuel_env(budget);
                 let _scope = ctx.fuel.begin();
-                let LispExp::Primitive { pointer, .. } = env.get_function(search).unwrap() else {
+                let LispExp::Primitive(primitive) = env.get_function(search).unwrap() else {
                     panic!("{search} is not a primitive");
                 };
+                let pointer = primitive.pointer;
                 let alist = LispExp::proper_list(
                     (1..=3)
                         .map(|n| {
@@ -280,10 +283,10 @@ mod tests {
             for (budget, succeeds) in [(8, true), (9, true), (7, false), (3, false), (0, false)] {
                 let (env, ctx) = fuel_env(budget);
                 let _scope = ctx.fuel.begin();
-                let LispExp::Primitive { pointer, .. } = env.get_function("string-join").unwrap()
-                else {
+                let LispExp::Primitive(primitive) = env.get_function("string-join").unwrap() else {
                     panic!("string-join is not a primitive");
                 };
+                let pointer = primitive.pointer;
                 let result = pointer(
                     &[sequence.clone(), LispExp::string("-".into())],
                     env.clone(),
@@ -299,9 +302,10 @@ mod tests {
         // Nothing to join costs nothing, even with the budget spent.
         let (env, ctx) = fuel_env(0);
         let _scope = ctx.fuel.begin();
-        let LispExp::Primitive { pointer, .. } = env.get_function("string-join").unwrap() else {
+        let LispExp::Primitive(primitive) = env.get_function("string-join").unwrap() else {
             panic!("string-join is not a primitive");
         };
+        let pointer = primitive.pointer;
         assert_eq!(
             pointer(&[LispExp::nil()], env, &ctx),
             Ok(LispExp::string("".into()))
@@ -323,9 +327,10 @@ mod tests {
             for budget in 0..=4 {
                 let (env, ctx) = fuel_env(budget);
                 let _scope = ctx.fuel.begin();
-                let LispExp::Primitive { pointer, .. } = env.get_function(name).unwrap() else {
+                let LispExp::Primitive(primitive) = env.get_function(name).unwrap() else {
                     panic!("{name} is not a primitive");
                 };
+                let pointer = primitive.pointer;
                 let result = pointer(&args, env, &ctx);
                 if budget >= 3 {
                     assert_eq!(result, Ok(list()), "{name}: {budget}");
@@ -340,10 +345,10 @@ mod tests {
     }
 
     fn primitive(env: &Env<FuelCtx>, name: &str) -> LispPrimitive<FuelCtx> {
-        let Some(LispExp::Primitive { pointer, .. }) = env.get_function(name) else {
+        let Some(LispExp::Primitive(primitive)) = env.get_function(name) else {
             panic!("{name} is not a primitive");
         };
-        pointer
+        primitive.pointer
     }
 
     #[test]

@@ -20,7 +20,7 @@ use crate::{Env, LispContext, LispExp};
 use std::sync::Arc;
 
 /// A variable of a closure, where it is declared.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Local {
     name: Name,
     slot: usize,
@@ -33,7 +33,7 @@ pub(super) struct Local {
 pub(super) type Position = usize;
 
 /// All the variables of a closure.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Locals {
     all: Vec<Local>,
 }
@@ -94,6 +94,15 @@ impl<T: LispContext> Slots<T> {
             here: values,
             away: Vec::new(),
             homes: Vec::new(),
+        }
+    }
+
+    /// Have COUNT slots at least.
+    pub(super) fn make_room(&mut self, count: usize) {
+        let count = count.max(self.here.len());
+        self.here.resize_with(count, unbound);
+        if self.some_away() {
+            self.away.resize(count, 0);
         }
     }
 

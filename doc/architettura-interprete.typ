@@ -336,7 +336,8 @@ pub enum LispExp<T: LispContext> {
     Symbol(Arc<String>),                 // internato nell'obarray
     String(Arc<String>),
     Lambda(Arc<Lambda<T>>),
-    Primitive { pointer: LispPrimitive<T>, doc: Arc<Cow<'static, str>> },
+    Primitive(Arc<Primitive<T>>),        // un puntatore a fn e la sua docstring
+    Native(Arc<Native<T>>),              // una Fn con uno stato, e la sua docstring
     Atom(SharedAtom<T>),                 // Arc<RwLock<LispExp<T>>>
     HashTable(SharedHashTable<T>),       // Arc<RwLock<HashTable<T>>>
     Fiber(SharedFiber<T>),               // Arc<RwLock<FiberState<T>>>
@@ -358,11 +359,22 @@ che in un `match` su `LispExp` devono avere un ramo `_`.
   [`Symbol`], [`Arc<String>`, internato], [Due simboli con lo stesso nome condividono lo stesso `Arc`.],
   [`String`], [`Arc<String>`], [Immutabile; clonarla costa un incremento del contatore.],
   [`Lambda`], [`Arc<Lambda>`], [Una chiusura: parametri, corpo e ambiente catturato. Sono `Lambda` anche le funzioni di `defun` e le macro.],
-  [`Primitive`], [puntatore a `fn` + doc], [Una funzione scritta in Rust.],
+  [`Primitive`], [`Arc<Primitive>`], [Una funzione scritta in Rust: `pointer`, il puntatore a `fn`, e `doc`.],
+  [`Native`], [`Arc<Native>`], [Una funzione dell'host che porta con sé uno stato, come quelle dei moduli in C (@moduli-c): `callback` e `doc`.],
   [`Atom`], [`SharedAtom`], [Un contenitore mutabile di un valore; attraversa i thread.],
   [`HashTable`], [`SharedHashTable`], [Una tabella hash mutabile, di `make-hash-table`: `puthash` la modifica sul posto, senza copiarla come fa `map-insert` con una mappa. Confronta le chiavi con `eq`, `eql` o `equal`; l'hash di `equal` legge al più 32 nodi e 64 byte per stringa, così una chiave lunga o ciclica costa quanto una corta. Le voci restano nell'ordine del primo inserimento; `maphash` percorre quelle presenti quando comincia. Attraversa i thread come un atomo.],
   [`Fiber`], [`SharedFiber`], [Un programma sospendibile (@fiber).],
 )
+
+=== Un valore sta in due parole <due-parole>
+
+Ogni variante ha un campo solo, di una parola: con l'etichetta un `LispExp`
+occupa 16 byte. Il valutatore sposta valori di continuo, negli argomenti, negli
+slot e nelle risposte, e due parole una funzione le restituisce nei registri
+(@preparate). Per questo `Primitive` e `Native` tengono i loro campi dietro un
+`Arc`: messi nella variante porterebbero a 32 byte ogni valore, anche un
+numero. Una variante nuova deve rispettare la misura, che `prepared_tests`
+controlla.
 
 == Clonare non copia
 
@@ -1659,6 +1671,9 @@ addebita un'unità di carburante per iterazione, prima di aggiornare la
 variabile, anche con il corpo vuoto: un `(dotimes (i 1e12))` si ferma quando
 il budget finisce. Nessuna delle loro forme può sospendersi.
 
+Questo è ciò che fa un ciclo; a farlo, se non può sospendersi, è di solito il
+codice preparato (@preparate), in una funzione come al primo livello.
+
 === Legami: `setq`, `let`, `let*`, `defvar`, `defconst`
 
 `setq` richiede un numero pari di argomenti (`SetqWrongNumberOfArgs`) e un
@@ -1768,8 +1783,8 @@ fn eval_function_call_step<T>(symbol: &str, args: &[LispExp<T>], env: Arc<Env<T>
             let step = eval_body_step(&lambda.body, call_frame, ctx, permitted);
             pop_unless_failed(ctx, &step);
             step
-        } else if let LispExp::Primitive { pointer, .. } = func {
-            let result = pointer(&evaled_args[..], env.clone(), ctx)?; // env del CHIAMANTE
+        } else if let LispExp::Primitive(primitive) = func {
+            let result = (primitive.pointer)(&evaled_args[..], env.clone(), ctx)?; // env del CHIAMANTE
             ctx.pop_call_frame();
             Ok(EvalStep::Done(result))
         } else { Err(EvalError::UncorrectFunctionDefinition) }
@@ -1951,7 +1966,7 @@ pub fn call_callable<T>(func: &LispExp<T>, call_args: &[LispExp<T>],
             for exp in &lambda.body[..last] { eval(exp, call_frame.clone(), ctx)?; }
             eval(lambda.body.last(), call_frame, ctx)
         }
-        LispExp::Primitive { pointer: f, .. } => f(call_args, env, ctx),
+        LispExp::Primitive(primitive) => (primitive.pointer)(call_args, env, ctx),
         LispExp::Symbol(name) => match env.get_function(name) {
             Some(resolved) => call_callable(&resolved, call_args, env, ctx),
             None => Err(EvalError::UndefinedFunction(name.to_string())),
@@ -1974,12 +1989,12 @@ e l'ultima forma è valutata con una `eval` ricorsiva invece che in coda.
 
 Il valutatore descritto fin qui rifà a ogni chiamata lo stesso lavoro: confronta
 la testa di ogni forma con le forme speciali, cerca ogni nome risalendo gli
-ambienti, crea un ambiente per ogni `let`. Dalla terza chiamata in poi una
-chiusura ha invece un `Code`: il suo corpo riscritto in nodi (`Node`) dove tutto
-questo è già deciso. Il risultato è identico; il tempo è da due a otto volte
-minore.
+ambienti, crea un ambiente per ogni `let`. Dalla terza chiamata in poi, o dalla
+prima se ha un ciclo, una chiusura ha invece un `Code`: il suo corpo riscritto in
+nodi (`Node`) dove tutto questo è già deciso. Il risultato è identico; il tempo è
+da due a dieci volte minore.
 
-*Quando.* `ready` è l'unico ingresso: dice se per una chiamata c'è un codice
+*Quando.* Per una chiamata `ready` è l'unico ingresso: dice se c'è un codice
 valido, e altrimenti lo prepara o lascia fare all'interprete. Non c'è per una
 chiamata che può sospendersi, per un ospite che ha una `SourceMap`, per una
 chiusura che sta dentro uno scope con funzioni proprie (un `defun` locale: lo
@@ -2001,24 +2016,60 @@ dell'interprete.
 quando il codice è stato preparato. Un contatore globale, `EPOCH`, avanza a ogni
 `defun`, `defmacro` o `defalias`: quando è avanzato si ricontrollano i nomi usati
 dal codice, e se uno è cambiato si prepara un codice nuovo. Se cambia mentre il
-codice sta girando, quella chiamata finisce chiamando per nome (`outdated`).
+codice sta girando, quella chiamata finisce chiamando per nome (`outdated`), e
+le macro tornano all'interprete.
 I riferimenti sono deboli: una funzione ridefinita si libera.
 
 *Le macro.* Il codice non espande nulla: usa le espansioni che la cache ha già.
 Una chiamata di macro mai valutata resta una forma per l'interprete, che la
 espande quando ci arriva, come sempre; il codice successivo la trova espansa.
 
+*I cicli.* Risolvere un corpo costa circa quanto interpretarlo una volta: una
+funzione chiamata una volta o due, come quasi tutte mentre un programma parte,
+non lo recupererebbe, e per questo aspetta la terza chiamata. Ma una sola
+chiamata con un ciclo può essere tutto il lavoro di un programma: una chiusura
+che ne ha uno (`has_loop`) è preparata subito. E un ciclo non arriva in fondo con
+un codice che può essere migliore: dopo un giro che ha espanso le sue macro, o
+ridefinito una funzione che chiama (`is_late`), `compile_again` risolve di nuovo
+quella sola forma da dove sta (`Spot`: le variabili visibili, il primo slot
+libero), e una `Run` nuova prende slot, scope e carburante dovuto di quella in
+corso e fa i giri che restano (`go_on`). I giri di attesa raddoppiano ogni
+volta, così un ciclo che ridefinisce qualcosa a ogni giro non è risolto a ogni
+giro. In una funzione chiamata una volta sola, il giro di un `while` con `setq`
+prende 46 ns invece di 437, e con `push` e `incf` 168 invece di 927.
+
+*Fuori dalle chiusure.* Un ciclo può non stare in una chiusura preparata: è una
+forma di primo livello, o l'espansione di una macro, o sta in una chiusura che è
+interpretata sempre. Allora è risolto da solo (`in_place`), per la sola volta in
+cui è valutato. Al primo livello lo è subito, insieme al `let` o `let*` che lo
+contiene, dove di solito stanno le sue variabili; altrove quando ha almeno
+quattro giri davanti, o per un `while` tre alle spalle (`LEAST_TURNS`), perché la
+stessa forma può essere valutata molte volte, e il suo codice non resta. La `Run`
+lavora nell'ambiente dove la forma si trova: ciò che vi si lega per nome, come con
+un `defvar` in un `while` di primo livello, è legato lì (`given`). Il giro di un
+`while` di primo livello passa da 418 a 57 ns.
+
 *Il resto è dell'interprete.* Ciò che `compile.rs` non riconosce, o è mal formato,
 diventa un nodo `Form`, valutato da `eval` nell'ambiente prestato: così ogni
 errore ha un solo autore.
 
+*Le risposte.* Un nodo risponde con un valore o con un errore, e un `EvalError`
+è tre volte un valore: ogni risposta passerebbe per la memoria. Nel codice
+preparato un errore sta quindi in un `Box` (`Failure`), e una risposta in due
+parole, come un valore (@due-parole); ne esce dove comincia l'interprete,
+perché `eval` è dell'API e restituisce un `EvalError`. I programmi di prova
+vanno da 1,3 a 1,8 volte più veloci che con risposte in memoria, 1,5 in media.
+Un errore costa un'allocazione, che però si ripaga: intercettarne uno in un
+ciclo prende 172 ns invece di 198.
+
 *Il carburante* è lo stesso, unità per unità, ma pagato a gruppi: `owed` conta i
 passi fatti, e si salda prima che giri qualunque altra cosa, almeno ogni 64 passi
 di un ciclo, e alla fine. Un'interruzione arriva quindi con un ritardo di pochi
-microsecondi. Ciò che non si riesce a pagare resta dovuto, così un ciclo che
-intercetta i propri errori finisce comunque. L'unica voce che può cambiare è la
-copia di `aset`: l'interprete tiene gli argomenti di una chiamata un po' più a
-lungo, e può trovarne condiviso uno che qui non lo è.
+microsecondi. Se non ce n'è abbastanza per il gruppo, è speso fino all'ultima
+unità, come fa l'interprete, e ciò che non si riesce a pagare resta dovuto, così
+un ciclo che intercetta i propri errori finisce comunque. L'unica voce che può
+cambiare è la copia di `aset`: l'interprete tiene gli argomenti di una chiamata
+un po' più a lungo, e può trovarne condiviso uno che qui non lo è.
 
 `prepared_tests.rs` esegue gli stessi programmi nei due modi e confronta valori,
 errori, pila delle chiamate e carburante. Resta una differenza voluta: se una
@@ -2752,7 +2803,7 @@ esistono proprio per `spawn`.
   header: ([Metodo], [Quando lo chiama l'interprete], [Che cosa fa l'editor]),
   [`consume_fuel(n)`], [a ogni passo (`n = 1`) e dalle primitive che scorrono liste], [scala il `FuelMeter` del compartimento `Runtime`; `OutOfFuel` se non basta],
   [`cache_macro_expansions`], [a ogni chiamata di macro (@chiamate)], [risponde `true`: ogni punto di chiamata espande una volta],
-  [`prepares_closures`], [a ogni chiamata di una chiusura (@preparate)], [il valore predefinito, `true`],
+  [`prepares_closures`], [a ogni chiamata di una chiusura, e a ogni ciclo fuori da quelle preparate (@preparate)], [il valore predefinito, `true`],
   [`log_diagnostic`], [errori nei thread di `spawn`, pulizie fallite, avvisi delle primitive], [scrive nel registro dell'editor (e nel file, se è attivo)],
   [`load_kernel`, `save_kernel`], [alla prima chiamata di un kernel, con la feature `native-kernels`: prima di compilarlo, e dopo (@kernel-salvati)], [un file per chiave, in una cartella dove può scrivere solo l'utente],
   [`with_unwind(pulizie)`], [attorno alle pulizie di `unwind-protect`, se ce ne sono], [`FuelMeter::with_unwind(100 000, pulizie)`],
@@ -2805,7 +2856,7 @@ verifica.
   columns: (auto, 1fr),
   header: ([Area], [Nomi]),
   [valutazione], [`eval`, `resume_frames`, `call_callable`, `bootstrap_vm`, `setup_base_env`],
-  [valori e ambienti], [`LispExp`, `Lambda`, `Frame`, `FiberStatus`, `LispPrimitive`, `LispNative`, `Env`, `VARIABLE_DOCUMENTATION`],
+  [valori e ambienti], [`LispExp`, `Lambda`, `Primitive`, `Native`, `Frame`, `FiberStatus`, `LispPrimitive`, `LispNative`, `Env`, `VARIABLE_DOCUMENTATION`],
   [errori], [`EvalError`, `ParserError`],
   [lettura e stampa], [`Parser`, `form_to_data`, `SourceMap`, `Location`, `write_readable`, `Unreadable`, `lisp_display`],
   [JSON], [`parse_json`, `write_json`, `JsonError`],
@@ -3006,7 +3057,7 @@ chiamate a Lisp da un thread del modulo.
 
 == Migrazione da 0.1 a 0.2 <migrazione>
 
-La 0.2.0 cambia la superficie pubblica in quattro punti; il resto resta
+La 0.2.0 cambia la superficie pubblica in cinque punti; il resto resta
 compatibile e il comportamento dei programmi Lisp non cambia.
 
 #ref-table(
@@ -3015,6 +3066,7 @@ compatibile e il comportamento dei programmi Lisp non cambia.
   [I campi `variables`, `functions`, `macros` e `parent` di `Env`], [Campi privati. `env.parent()` dà `Option<&Arc<Env>>`; per i legami restano `get_variable`, `set_variable`, `update_variable`, `set_root_variable`, `get_function`, `set_function`, `get_macro`, `set_macro`, gli elenchi `*_names` e le proprietà.], [Le tabelle sono indicizzate dal nome internato, con un filtro (@ambienti): la loro forma non è più un contratto.],
   [`Lambda { params, optionals, rest, body, env, doc }` scritta come letterale], [`Lambda::new(params, body, env)`, con `with_optionals`, `with_rest` e `with_doc` per il resto; la struttura è `#[non_exhaustive]`. I campi restano leggibili.], [Un campo nuovo non rompe più gli host.],
   [`params` e `optionals` di tipo `Vec<String>`, `rest` di tipo `Option<String>`], [`Vec<Arc<String>>` e `Option<Arc<String>>`, nomi internati: `param.as_str()`, o `param.to_string()` dove serve una `String`. `Lambda::new` e i `with_` prendono ancora `String` e internano loro.], [Una chiamata non copia più i nomi dei parametri.],
+  [`LispExp::Primitive { pointer, doc }` e `LispExp::Native { callback, doc }`], [`LispExp::Primitive(p)` e `LispExp::Native(n)`: i campi sono `p.pointer`, `p.doc`, `n.callback` e `n.doc`. Si costruiscono con `LispExp::primitive` e `LispExp::native`; un modello `LispExp::Primitive { .. }` resta valido.], [Un valore sta in due parole (@due-parole).],
   [Un `match` esaustivo su `LispExp`], [Serve un ramo `_`: l'enumerazione è `#[non_exhaustive]` e ha la variante `HashTable`.], [Una variante nuova non rompe più gli host.],
 )
 
@@ -3574,7 +3626,8 @@ primitiva.
 == Una nuova variante di `LispExp`
 
 È la modifica più invasiva dentro il crate, non per gli host: `LispExp` è
-`#[non_exhaustive]`. Vanno aggiornati: `PartialEq` e `Debug` in `lispexp.rs`,
+`#[non_exhaustive]`. La variante ha un campo solo, di una parola (@due-parole).
+Vanno aggiornati: `PartialEq` e `Debug` in `lispexp.rs`,
 lo smistamento in `eval_step_permitted`, i predicati e la stampa nelle
 primitive di base (`lisp_display`, `format`, `eq`), e --- se la variante è un
 contenitore --- `is_container` e lo svuotamento iterativo in `types.rs`,

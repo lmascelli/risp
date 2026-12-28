@@ -23,12 +23,10 @@ pub(crate) fn is_eq<T: LispContext>(a: &LispExp<T>, b: &LispExp<T>) -> bool {
         (LispExp::HashTable(a), LispExp::HashTable(b)) => Arc::ptr_eq(&a.0, &b.0),
         (LispExp::Fiber(a), LispExp::Fiber(b)) => Arc::ptr_eq(&a.0, &b.0),
         (LispExp::ThreadHandle(a), LispExp::ThreadHandle(b)) => Arc::ptr_eq(&a.0, &b.0),
-        (LispExp::Primitive { pointer: a, .. }, LispExp::Primitive { pointer: b, .. }) => {
-            std::ptr::fn_addr_eq(*a, *b)
+        (LispExp::Primitive(a), LispExp::Primitive(b)) => {
+            std::ptr::fn_addr_eq(a.pointer, b.pointer)
         }
-        (LispExp::Native { callback: a, .. }, LispExp::Native { callback: b, .. }) => {
-            Arc::ptr_eq(a, b)
-        }
+        (LispExp::Native(a), LispExp::Native(b)) => Arc::ptr_eq(a, b),
         _ => false,
     }
 }

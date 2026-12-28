@@ -14,9 +14,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # Toolchain fissata: la stessa con cui rsedit compila i rilasci. Si
-  # aggiorna insieme a quella di rsedit, in un commit a parte.
-  RUSTUP_TOOLCHAIN: "1.99.0"
+  RUSTUP_TOOLCHAIN: "stable"
   CARGO_TERM_COLOR: always
 
 jobs:

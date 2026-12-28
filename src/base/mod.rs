@@ -437,8 +437,8 @@ pub fn call_callable<T: LispContext>(
                 ctx,
             )
         }
-        LispExp::Primitive { pointer: f, doc: _ } => f(call_args, env, ctx),
-        LispExp::Native { callback, .. } => callback(call_args, env, ctx),
+        LispExp::Primitive(primitive) => (primitive.pointer)(call_args, env, ctx),
+        LispExp::Native(native) => (native.callback)(call_args, env, ctx),
         LispExp::Symbol(name) => {
             let target = resolve_function(name, &env)?;
             call_callable(&target, call_args, env, ctx)

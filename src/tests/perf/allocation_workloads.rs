@@ -158,9 +158,10 @@ mod tests {
             LispExp::number(2.0),
         ];
         let comparisons = ["=", "<", ">", "<=", ">="].map(|name| {
-            let Some(LispExp::Primitive { pointer, .. }) = bench.env.get_function(name) else {
+            let Some(LispExp::Primitive(primitive)) = bench.env.get_function(name) else {
                 panic!("{name} is not a primitive");
             };
+            let pointer = primitive.pointer;
             // Warm the interned t and nil the results share.
             drop(pointer(&args, bench.env.clone(), &bench.ctx));
             (name, pointer)
@@ -178,9 +179,10 @@ mod tests {
         let bench = Bench::new();
         let long = LispExp::proper_list((0..100_000).map(|n| LispExp::number(n as f64)).collect());
         let args = [LispExp::symbol("list".into()), long];
-        let Some(LispExp::Primitive { pointer, .. }) = bench.env.get_function("apply") else {
+        let Some(LispExp::Primitive(primitive)) = bench.env.get_function("apply") else {
             panic!("apply is not a primitive");
         };
+        let pointer = primitive.pointer;
         set_remaining(10);
         let (value, counts) =
             measure(|| black_box(pointer(black_box(&args), bench.env.clone(), &bench.ctx)));
@@ -195,9 +197,10 @@ mod tests {
     fn make_string_refused_by_the_budget_allocates_nothing() {
         let bench = Bench::new();
         let args = [LispExp::number(1e9), LispExp::string("x".into())];
-        let Some(LispExp::Primitive { pointer, .. }) = bench.env.get_function("make-string") else {
+        let Some(LispExp::Primitive(primitive)) = bench.env.get_function("make-string") else {
             panic!("make-string is not a primitive");
         };
+        let pointer = primitive.pointer;
         set_remaining(10);
         let (value, counts) =
             measure(|| black_box(pointer(black_box(&args), bench.env.clone(), &bench.ctx)));
@@ -209,9 +212,10 @@ mod tests {
     #[test]
     fn format_allocates_only_its_result() {
         let bench = Bench::new();
-        let Some(LispExp::Primitive { pointer, .. }) = bench.env.get_function("format") else {
+        let Some(LispExp::Primitive(primitive)) = bench.env.get_function("format") else {
             panic!("format is not a primitive");
         };
+        let pointer = primitive.pointer;
         let args = [
             LispExp::string("%s, %S and 100%%".into()),
             LispExp::string("é".repeat(16)),
@@ -228,10 +232,10 @@ mod tests {
     #[test]
     fn split_string_allocates_only_its_pieces() {
         let bench = Bench::new();
-        let Some(LispExp::Primitive { pointer, .. }) = bench.env.get_function("split-string")
-        else {
+        let Some(LispExp::Primitive(primitive)) = bench.env.get_function("split-string") else {
             panic!("split-string is not a primitive");
         };
+        let pointer = primitive.pointer;
         let fields = vec!["field"; 128].join(",");
         let cases = [
             vec![LispExp::string(fields.clone()), LispExp::string(",".into())],
@@ -253,9 +257,10 @@ mod tests {
     #[test]
     fn substring_allocates_only_its_result() {
         let bench = Bench::new();
-        let Some(LispExp::Primitive { pointer, .. }) = bench.env.get_function("substring") else {
+        let Some(LispExp::Primitive(primitive)) = bench.env.get_function("substring") else {
             panic!("substring is not a primitive");
         };
+        let pointer = primitive.pointer;
         for text in ["x".repeat(64), "é".repeat(64)] {
             let args = [
                 LispExp::string(text),

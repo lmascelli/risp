@@ -129,8 +129,8 @@ fn identity_hash<T: LispContext>(hash: u64, key: &LispExp<T>) -> u64 {
         LispExp::HashTable(table) => mix(hash, address(Arc::as_ptr(&table.0))),
         LispExp::Fiber(fiber) => mix(hash, address(Arc::as_ptr(&fiber.0))),
         LispExp::ThreadHandle(thread) => mix(hash, address(Arc::as_ptr(&thread.0))),
-        LispExp::Primitive { pointer, .. } => mix(hash, *pointer as usize as u64),
-        LispExp::Native { callback, .. } => mix(hash, address(Arc::as_ptr(callback))),
+        LispExp::Primitive(primitive) => mix(hash, primitive.pointer as usize as u64),
+        LispExp::Native(native) => mix(hash, address(Arc::as_ptr(native))),
     }
 }
 

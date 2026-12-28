@@ -357,9 +357,9 @@ plainly because it is the first thing a reader questions.
 
 The alternative --- a `LispExp::Suspended` variant --- is not slower. Both are
 plain tagged returns; there is no unwinding in the C++ or panic sense, and no
-allocation either. `EvalError` is 56 bytes with `Yielded` and 56 bytes
-without, because `Throw { tag, value }` already sets that floor; the variant
-is free. The whole of the difference is that one design propagates by
+allocation either. `EvalError` is 48 bytes with `Yielded` and 40 bytes
+without, and an evaluation that returns a value writes none of them; the
+variant is free. The whole of the difference is that one design propagates by
 construction and the other propagates by discipline, and the discipline would
 have to be exercised by every primitive anyone ever adds.
 

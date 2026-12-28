@@ -573,9 +573,10 @@ mod tests {
                 .then(|| chars[start as usize..end as usize].iter().collect())
         }
         let env = env_with_primitives();
-        let Some(LispExp::Primitive { pointer, .. }) = env.get_function("substring") else {
+        let Some(LispExp::Primitive(primitive)) = env.get_function("substring") else {
             panic!("substring is not a primitive");
         };
+        let pointer = primitive.pointer;
         // Integer indices only: the others are refused before cutting.
         let mut indices = vec![1e20, -1e20];
         indices.extend((-9..=9).map(f64::from));
@@ -642,9 +643,10 @@ mod tests {
             out
         }
         let env = env_with_primitives();
-        let Some(LispExp::Primitive { pointer, .. }) = env.get_function("format") else {
+        let Some(LispExp::Primitive(primitive)) = env.get_function("format") else {
             panic!("format is not a primitive");
         };
+        let pointer = primitive.pointer;
         let values = [
             LispExp::string("città".into()),
             LispExp::symbol("sym".into()),
@@ -718,9 +720,10 @@ mod tests {
         // overlap themselves ("aa", "aba", "::") must still cut where a
         // search from the start cuts.
         let env = env_with_primitives();
-        let Some(LispExp::Primitive { pointer, .. }) = env.get_function("split-string") else {
+        let Some(LispExp::Primitive(primitive)) = env.get_function("split-string") else {
             panic!("split-string is not a primitive");
         };
+        let pointer = primitive.pointer;
         let long_overlapping = "ab".repeat(40);
         let long_disjoint = format!("{}c", "ab".repeat(40));
         let texts = [

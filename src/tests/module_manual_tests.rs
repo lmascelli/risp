@@ -112,10 +112,10 @@ mod tests {
     fn the_page_has_the_functions_that_lisp_loads_modules_with() {
         let env = lisp(Vec::new());
         for name in ["module-load", "module-unload", "module-list"] {
-            let Some(LispExp::Native { doc, .. }) = env.get_function(name) else {
+            let Some(LispExp::Native(native)) = env.get_function(name) else {
                 panic!("{name} is a function");
             };
-            let call = crate::base::documented_call(&doc);
+            let call = crate::base::documented_call(&native.doc);
             assert!(MANUAL.contains(&format!("\n    ({call})\n")), "({call})");
         }
     }

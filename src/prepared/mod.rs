@@ -1,11 +1,13 @@
-//! Closures resolved ahead of the calls.
+//! Closures resolved ahead of the calls, and loops ahead of the turns.
 //!
 //! The interpreter reads the text of a function again at every call: it
 //! compares the head of each form with the special forms, then looks for a
 //! macro, then for a function, and looks each variable up by name, through the
-//! scopes. A closure that is called often gets all this done once. Its body
-//! becomes a tree of nodes in which every variable is the number of a slot and
-//! every call knows its function: `compile` makes it, `run` runs it.
+//! scopes. A closure that is called often, or has a loop, gets all this done
+//! once. Its body becomes a tree of nodes in which every variable is the number
+//! of a slot and every call knows its function: `compile` makes it, `run` runs
+//! it. A loop that is in no such closure, at the top of a program mostly, gets
+//! the same by itself, for the one time that it is evaluated.
 //!
 //! This is a faster way to do the same, and must stay that: the same values,
 //! errors, order of evaluation and call frames, and the same fuel to the unit.
@@ -19,6 +21,9 @@
 //!   changes [`EPOCH`]; code older than that checks what it resolved before it
 //!   is used again, and a run that is under way when something it uses changes
 //!   leaves its remaining calls to the interpreter.
+//!
+//!   A loop does not go on like that to its end: after a turn that expanded its
+//!   macros, or redefined what it calls, it is resolved again by itself.
 //! - A call that may suspend, in a fiber, is always interpreted, since a
 //!   continuation is made of forms; and so are kernels, which have machine
 //!   code of their own, and everything for a host with a source map, which has
@@ -30,17 +35,22 @@ mod slots;
 use crate::base::resolve_function;
 use crate::environment::Name;
 use crate::types::LispPrimitive;
-use crate::{Env, Lambda, LispContext, LispExp, LispNative};
+use crate::{Env, Lambda, LispContext, LispExp, Native};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 
 pub(crate) use compile::know_primitives;
-pub(crate) use run::{call, enter};
+pub(crate) use run::{call, enter, let_with_loop, loop_on, rest_of_while};
 pub(crate) use slots::{Found, Frame};
 
 /// How often a closure is interpreted before it is resolved. A function that
 /// runs once or twice, as most do while a program starts, costs nothing more.
+/// One with a loop is resolved before its first call, which may be a long one.
 const CALLS_BEFORE: u32 = 2;
+
+/// How many turns a loop that is in no prepared closure makes at least, if it is
+/// resolved: that costs as much as two or three of them, and is not kept.
+const LEAST_TURNS: usize = 4;
 
 /// Counts the changes to functions and macros, in any environment.
 static EPOCH: AtomicU64 = AtomicU64::new(1);
@@ -161,7 +171,7 @@ enum Target<T: LispContext> {
     /// One that neither calls Lisp nor looks at the scope of its caller.
     Plain(LispPrimitive<T>),
     Primitive(LispPrimitive<T>),
-    Native(Arc<LispNative<T>>),
+    Native(Arc<Native<T>>),
     /// Nothing, or nothing that can be called. It can still be defined before
     /// the call is reached.
     Unknown,
@@ -173,13 +183,10 @@ impl<T: LispContext> Target<T> {
             (Self::Closure(old), Some(LispExp::Lambda(new))) => {
                 std::ptr::eq(old.as_ptr(), Arc::as_ptr(new))
             }
-            (
-                Self::Plain(old) | Self::Primitive(old),
-                Some(LispExp::Primitive { pointer: new, .. }),
-            ) => std::ptr::fn_addr_eq(*old, *new),
-            (Self::Native(old), Some(LispExp::Native { callback: new, .. })) => {
-                Arc::ptr_eq(old, new)
+            (Self::Plain(old) | Self::Primitive(old), Some(LispExp::Primitive(new))) => {
+                std::ptr::fn_addr_eq(*old, new.pointer)
             }
+            (Self::Native(old), Some(LispExp::Native(new))) => Arc::ptr_eq(old, new),
             (Self::Unknown, None) => true,
             _ => false,
         }
@@ -221,11 +228,17 @@ impl<T: LispContext> Code<T> {
     }
 }
 
+/// Whether anything is resolved for this host.
+#[inline]
+fn prepares<T: LispContext>(ctx: &T) -> bool {
+    ctx.prepares_closures() && ctx.source_map().is_none()
+}
+
 /// The code to call LAMBDA with, or `None` to interpret it. The call must not
 /// be one that is allowed to suspend.
 #[inline]
 pub(crate) fn ready<'l, T: LispContext>(lambda: &'l Lambda<T>, ctx: &T) -> Option<&'l Code<T>> {
-    if !ctx.prepares_closures() || ctx.source_map().is_some() {
+    if !prepares(ctx) {
         return None;
     }
     #[cfg(feature = "native-kernels")]
@@ -270,10 +283,15 @@ fn prepare<'l, T: LispContext>(
     {
         return Some(code);
     }
-    let patience = code.map_or(CALLS_BEFORE, |code| code.patience);
+    let patience = match code {
+        Some(code) => code.patience,
+        None if calls == 0 && compile::has_loop(&lambda.body, 0) => 0,
+        None => CALLS_BEFORE,
+    };
     if calls < patience {
         return right;
     }
-    let made = compile::compile(lambda, now, patience.saturating_mul(2), ctx);
+    let next = patience.saturating_mul(2).max(CALLS_BEFORE);
+    let made = compile::compile(lambda, now, next, ctx);
     lambda.prepared.add(made)
 }

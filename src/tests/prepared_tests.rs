@@ -21,6 +21,8 @@ mod tests {
     struct Seen {
         spent: u32,
         frames: Vec<String>,
+        /// How many frames there ever were.
+        pushed: usize,
         logged: Vec<String>,
         /// Set by `(interrupt)`: every charge fails from then on.
         interrupted: bool,
@@ -80,7 +82,9 @@ mod tests {
         }
 
         fn push_call_frame(&self, frame: &str) {
-            self.seen.lock().unwrap().frames.push(frame.into());
+            let mut seen = self.seen.lock().unwrap();
+            seen.frames.push(frame.into());
+            seen.pushed += 1;
         }
 
         fn pop_call_frame(&self) {
@@ -237,6 +241,17 @@ mod tests {
     }
 
     #[test]
+    fn a_value_takes_two_words_and_so_does_an_answer() {
+        let two = 2 * size_of::<u64>();
+        assert_eq!(size_of::<LispExp<Host>>(), two);
+        assert_eq!(size_of::<Option<LispExp<Host>>>(), two);
+        assert_eq!(
+            size_of::<Result<LispExp<Host>, Box<EvalError<Host>>>>(),
+            two
+        );
+    }
+
+    #[test]
     fn a_closure_is_prepared_once_it_is_called_often() {
         let (env, host) = (environment(), Host::new(true, true));
         run_in(&env, &host, "(defun f (x) (+ x 1)) (f 1) (f 1)").unwrap();
@@ -247,6 +262,22 @@ mod tests {
         let env = environment();
         run_in(&env, &host, "(defun f (x) (+ x 1)) (f 1) (f 1) (f 1) (f 1)").unwrap();
         assert!(!prepared(&env, "f"));
+    }
+
+    #[test]
+    fn a_closure_with_a_loop_is_prepared_at_once() {
+        for (body, at_once) in [
+            ("(while x (setq x nil))", true),
+            ("(if x (list 1 (let ((l (dotimes (i 3) i))) l)))", true),
+            ("(cond (x 1) ((dolist (y nil) y)))", true),
+            ("(car '(while x))", false),
+            ("(funcall (lambda () (while nil)))", false),
+            ("(fiber (while t (yield)))", false),
+        ] {
+            let (env, host) = (environment(), Host::new(true, true));
+            run_in(&env, &host, &format!("(defun f (x) {body}) (f nil)")).unwrap();
+            assert_eq!(prepared(&env, "f"), at_once, "{body}");
+        }
     }
 
     #[test]
@@ -723,6 +754,18 @@ mod tests {
     }
 
     #[test]
+    fn a_macro_can_be_redefined_between_two_calls() {
+        assert_eq!(
+            value(
+                "(defmacro m (x) (list '1+ x)) (defun f () (list (m 5) (progn \
+                 (eval '(defmacro m (x) (list '1- x))) (m 5)) (m 5)))",
+                "(f)"
+            ),
+            "(6 4 4)"
+        );
+    }
+
+    #[test]
     fn functions_can_be_defined_after_their_callers() {
         twins(
             "(defun f (x) (if x (later 1) 0)) (f nil) (f nil) (f nil) (f nil) (f 1) (f 1)
@@ -781,6 +824,218 @@ mod tests {
             ),
             "(3 3 2)"
         );
+    }
+
+    /// The first call finds macros without an expansion, or changes what it
+    /// calls: a loop does not go on like that.
+    #[test]
+    fn a_loop_goes_on_with_better_code() {
+        for body in [
+            "(let ((i 0) (l nil)) (while (< i 1000) (push i l) (incf i)) (length l))",
+            "(let ((i 0)) (while (progn (incf i) (< i 1000))) i)",
+            "(let ((s 0)) (dolist (x (number-sequence 1 1000)) (incf s x)) s)",
+            "(let ((s 0)) (dotimes (i 1000) (when-let ((x (* i 2))) (incf s x))) s)",
+            // A macro for each of some turns, and loops in one another.
+            "(let ((s 0)) (dotimes (i 1000) (cond ((= i 7) (incf s)) ((= i 70) (decf s)))) s)",
+            "(let ((s 0)) (dotimes (i 30) (dotimes (j 30) (if (> i 10) (incf s) (decf s)))) s)",
+            // Redefined after the first turn, and in all the first ones.
+            "(dotimes (i 1000) (if (= i 1) (fset 'g (lambda (x) x))) (if (< i 3) (g i)))",
+            "(dotimes (i 1000) (if (< i 9) (fset 'g (lambda (x) x))) (if (< i 9) (g i)))",
+            // Called after the loop, by the code that was there before.
+            "(let ((i 0)) (while (< i 1000) (incf i) (if (= i 500) (fset 'g 'car))) (g '(new)))",
+        ] {
+            let source = format!("(fset 'g (setq old (lambda (x) x))) (defun f () {body}) (f)");
+            twins(&source);
+            // The interpreter has a frame for each call, a run only for some.
+            let host = Host::new(true, true);
+            trace(&source, &host, false);
+            let pushed = host.seen.lock().unwrap().pushed;
+            assert!(pushed < 100, "{body}: {pushed}");
+        }
+    }
+
+    #[test]
+    fn a_loop_that_goes_on_has_the_same_variables() {
+        for (body, expected) in [
+            ("(let ((i 0)) (while (< i 1) (incf i) (* 10 i)))", "10"),
+            (
+                "(let (l) (dotimes (i 4 l) (incf i 5) (push i l)))",
+                "(8 7 6 5)",
+            ),
+            // Closures made before, and slots that only the expansion has.
+            (
+                "(let ((s 0) (fs nil)) (dotimes (i 4) (keep (+ s i))) (incf s 100) \
+                 (append (mapcar 'funcall fs) (mapcar 'funcall fs)))",
+                "(4 3 2 1 5 4 3 2)",
+            ),
+            (
+                "(let ((s 0) (fs nil)) (dolist (i '(1 2 3)) (push (lambda () (incf s i)) fs) \
+                 (keep s) (incf s 10)) (list s (mapcar 'funcall fs) s))",
+                "(30 (21 33 11 36 1 39) 39)",
+            ),
+            // A name that a `let*` binds after the loop.
+            (
+                "(let* ((a (let ((s 0)) (dotimes (i 3) (incf s y)) s)) (y 1)) (list a y))",
+                "(300 1)",
+            ),
+            // What a scope binds by name, and what is left in the middle.
+            (
+                "(let (l) (dotimes (i 3) (defun near (x) (+ x i)) (defvar once i) \
+                 (push (list (near 10) once) l)) l)",
+                "((12 0) (11 0) (10 0))",
+            ),
+            (
+                "(let* ((i 0) (get (lambda () late))) (while (< i 4) (incf i) \
+                 (if (= i 3) (defvar late i))) (list late (funcall get)))",
+                "(3 3)",
+            ),
+            (
+                "(let ((i 0) (fs nil)) (while (< i 4) (incf i) (push (lambda () after) fs)) \
+                 (defvar after y) (mapcar 'funcall fs))",
+                "(100 100 100 100)",
+            ),
+            (
+                "(let ((s 0)) (list (catch 'out (dotimes (i 9) (incf s) (if (= i 5) \
+                 (throw 'out i)))) (condition-case nil (dolist (i '(1 2 b)) (incf s i)) \
+                 (error s)) s))",
+                "(5 9 9)",
+            ),
+            (
+                "(if (= n 0) 1 (let ((s 1)) (dotimes (i n) (incf s (f i))) s))",
+                "16",
+            ),
+        ] {
+            let definitions = format!(
+                "(setq y 100) (defmacro keep (x) `(let ((v ,x)) (push (lambda () (incf v)) fs)))
+                 (defun f (n) {body})"
+            );
+            assert_eq!(value(&definitions, "(f 4)"), expected, "{body}");
+        }
+    }
+
+    /// Loops at the top of a program, and in a closure that is never prepared.
+    #[test]
+    fn a_loop_is_resolved_where_it_is() {
+        for program in [
+            "(dotimes (i 1000) (null i))",
+            "(dolist (i (number-sequence 1 1000)) (null i))",
+            "(setq i 0) (while (< i 1000) (setq i (1+ i)))",
+            "(let ((i 0)) (while (< i 1000) (setq i (1+ i))) i)",
+            "(let* ((i 0) (j i)) (if j (while (< i 1000) (setq i (+ i j 1)))) i)",
+            "(let ((i 0) (l nil)) (while (< i 1000) (push i l) (incf i)) (length l))",
+            "(eval '(dotimes (i 1000) (null i)))",
+            "(defun g () (repeat 1000 (null 1))) (g)",
+            "(funcall (let () (defun h () 1) (lambda () (dotimes (i 1000) (null i)))))",
+            "(funcall (let () (defun h () 1) (lambda (i) (while (< i 1000) (incf i)))) 0)",
+        ] {
+            let source = format!(
+                "(defmacro repeat (n &rest body)
+                   `(let ((left ,n)) (while (> left 0) (setq left (1- left)) ,@body)))
+                 {program}"
+            );
+            twins(&source);
+            let pushed = |prepares| {
+                let host = Host::new(prepares, true);
+                trace(&source, &host, false);
+                host.seen.lock().unwrap().pushed
+            };
+            assert!(pushed(true) < 100, "{program}: {}", pushed(true));
+            assert!(pushed(false) >= 1000, "{program}: {}", pushed(false));
+        }
+    }
+
+    #[test]
+    fn a_loop_at_the_top_can_suspend_if_the_host_lets_it() {
+        for source in [
+            "(let ((i 0)) (while (< i 9) (setq i (1+ i)) (yield i)))",
+            "(let* ((i 0)) (while (< i 9) (setq i (1+ i)) (yield i)))",
+        ] {
+            let form = Parser::new(source).next().unwrap();
+            crate::eval::grant_yield_permission();
+            let answer = eval(&form, environment(), &Host::new(true, true));
+            assert!(matches!(answer, Err(EvalError::Yielded { .. })));
+        }
+    }
+
+    #[test]
+    fn a_loop_out_of_closures_does_the_same() {
+        for (program, expected) in [
+            // `while` binds where it is, and the others in their own scope.
+            (
+                "(setq i 0) (while (< i 5) (incf i) (defvar once i) (defun late () i))
+                 (list once (late))",
+                "(1 5)",
+            ),
+            (
+                "(dotimes (i 5) (defvar once i) (defun late () i))
+                 (list (boundp 'once) (fboundp 'late))",
+                "(nil nil)",
+            ),
+            (
+                "(let () (defvar once 7) (dotimes (i 5) (defun late () once)) (boundp 'late))
+                 (list (boundp 'once) (fboundp 'late))",
+                "(nil nil)",
+            ),
+            (
+                "(let ((a (defvar once 7)) (b 1)) (while (< b once) (incf b)) (setq a b))
+                 (list once (boundp 'b))",
+                "(7 nil)",
+            ),
+            // One variable for all the turns, and who made a closure sees it.
+            (
+                "(setq fs nil) (dotimes (i 5) (push (lambda () (incf i)) fs)) (mapcar 'funcall fs)",
+                "(5 6 7 8 9)",
+            ),
+            (
+                "(setq i 0 fs nil) (while (< i 5) (push (lambda () (list i)) fs) (incf i))
+                 (setq i 'x) (funcall (car fs))",
+                "(x)",
+            ),
+            // No turns, or not all of them.
+            ("(dotimes (i 0 i) (car i))", "0"),
+            ("(dolist (i nil (list i)) (car i))", "(nil)"),
+            ("(while nil (car 1))", "nil"),
+            ("(let ((i 3)) (while nil) i)", "3"),
+            ("(setq i 0) (while (< i 9) (setq i (1+ i)) (* i 10))", "90"),
+            (
+                "(catch 'out (dotimes (i 9) (if (= i 5) (throw 'out i))))",
+                "5",
+            ),
+            (
+                "(setq s 0) (condition-case nil (dolist (i '(1 2 3 4 5 b 7)) (incf s i)) (error s))",
+                "15",
+            ),
+            // A value that the loop changes, and what it calls.
+            (
+                "(setq v (make-vector 6 0)) (dotimes (i 6) (aset v i (* i i)) v) v",
+                "[0 1 4 9 16 25]",
+            ),
+            (
+                "(defun g (x) (list x)) (setq l nil) (dotimes (i 6)
+                   (if (= i 3) (defalias 'g 'car)) (push (g '(1)) l)) l",
+                "(1 1 1 ((1)) ((1)) ((1)))",
+            ),
+            (
+                "(fset 'g (setq old (lambda (x) x))) (setq i 0 l nil) (while (< i 6)
+                   (setq i (1+ i)) (if (= i 4) (fset 'g 'car)) (setq l (cons (g '(1)) l))) l",
+                "(1 1 1 (1) (1) (1))",
+            ),
+        ] {
+            let lines = twins(program);
+            let last = lines.lines().last().unwrap();
+            let value = last.strip_prefix("Ok(").expect(last);
+            assert_eq!(value.split(") [] [] ").next(), Some(expected), "{program}");
+        }
+        for failing in [
+            "(dotimes (i 9) (list (car i)))",
+            "(dolist (i '(1 2 3 4 5 6)) (if (> i 4) (throw 'out i)))",
+            "(let ((i 0)) (while (< i 9) (setq i (1+ i)) (undefined i)))",
+            "(dolist (i '(1 2 . 3)) (undefined))",
+            "(dolist (i '(1 2 3 4 5 6)) (yield i))",
+            "(let ((i 0)) (while t (yield i)))",
+        ] {
+            assert!(twins(failing).starts_with("Err"), "{failing}");
+        }
     }
 
     #[test]
@@ -873,6 +1128,50 @@ mod tests {
             let prepared = trace(&source, &host, false);
             assert_eq!(prepared, trace(&source, &host.interpreting(), false));
             assert!(prepared.ends_with("[] []\n") || prepared.contains("OutOfFuel"));
+            assert_eq!(host.seen.lock().unwrap().spent, host.fuel, "{program}");
+        }
+        for form in [
+            "(while t)",
+            "(while t (condition-case nil (car 1) (error nil)))",
+            "(let ((i 0)) (while t (setq i (1+ i))))",
+            "(dotimes (i 1000000000) i)",
+        ] {
+            let mut host = Host::new(true, true);
+            host.fuel = 30_000;
+            assert_eq!(trace(form, &host, false), "Err(OutOfFuel) [] []\n");
+            assert_eq!(host.seen.lock().unwrap().spent, host.fuel, "{form}");
+        }
+    }
+
+    /// Prepared code can find out a few steps later, but nothing comes of them.
+    #[test]
+    fn with_too_little_fuel_both_spend_it_all_and_fail_alike() {
+        for program in [
+            "(let ((i 0)) (while (< i 9) (setq i (1+ i))) i)",
+            "(dolist (i '(1 2 3 4 5 6)) (list i))",
+            "(defun f (n) (let ((l nil)) (dotimes (i n) (push i l)) l)) (f 9)",
+            "(defun f (n) (unwind-protect (car n) (dotimes (i n) i) (1+ n))) (f 9)",
+            "(defun f (n) (unwind-protect n (dotimes (i n) i) (car n))) (f 9)",
+            "(defun f (n) (catch 'k (unwind-protect (throw 'k n) (dotimes (i n) i)))) (f 9)",
+            "(defun f (n) (condition-case nil (while t (list n)) (error (list n)))) (f 9)",
+        ] {
+            let outcomes = |prepares, fuel| {
+                let mut host = Host::new(prepares, true);
+                host.fuel = fuel;
+                let env = environment();
+                let mut parser = Parser::new(program);
+                let mut outcomes = Vec::new();
+                while let Ok(form) = parser.next() {
+                    host.seen.lock().unwrap().spent = 0;
+                    let value = eval(&form, env.clone(), &host);
+                    outcomes.push((format!("{value:?}"), host.seen.lock().unwrap().spent));
+                }
+                outcomes
+            };
+            for fuel in 1..150 {
+                let interpreted = outcomes(false, fuel);
+                assert_eq!(outcomes(true, fuel), interpreted, "{program}: {fuel}");
+            }
         }
     }
 

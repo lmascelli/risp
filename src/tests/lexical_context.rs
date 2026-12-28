@@ -162,10 +162,7 @@ mod tests {
                     )
                 }
             }
-            LispExp::Primitive {
-                pointer: func,
-                doc: _,
-            } => func(func_args, env, ctx),
+            LispExp::Primitive(primitive) => (primitive.pointer)(func_args, env, ctx),
             _ => Err(EvalError::UncorrectFunctionDefinition),
         }
     }

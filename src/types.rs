@@ -7,6 +7,7 @@ use crate::hash_table::{SharedHashTable, Slot, table_contents};
 use crate::kernel::native::Kernel;
 use crate::lispexp::intern;
 use crate::prepared::Prepared;
+use std::borrow::Cow;
 use std::collections::{HashMap, hash_map};
 use std::ops::Deref;
 use std::sync::{Arc, PoisonError, RwLock};
@@ -266,8 +267,8 @@ pub struct Lambda<T: LispContext> {
     /// What compiles the closure, and its machine code, when `defkernel` made it.
     #[cfg(feature = "native-kernels")]
     pub(crate) kernel: Option<Arc<Kernel<T>>>,
-    /// Its body, resolved, once it is called often. A clone starts without:
-    /// its fields can be changed.
+    /// Its body, resolved, once that is worth it. A clone starts without: its
+    /// fields can be changed.
     pub(crate) prepared: Prepared<T>,
 }
 
@@ -479,3 +480,23 @@ pub type LispNative<T> = dyn Fn(&[LispExp<T>], Arc<Env<T>>, &T) -> Result<LispEx
     + Send
     + Sync
     + 'static;
+
+/// A native function and its Lisp documentation, as [`LispExp::primitive`]
+/// makes it.
+#[non_exhaustive]
+pub struct Primitive<T: LispContext> {
+    /// Native implementation invoked with evaluated arguments.
+    pub pointer: LispPrimitive<T>,
+    /// Lisp docstring; defaults to "No documentation provided." when absent.
+    pub doc: Cow<'static, str>,
+}
+
+/// A stateful host callable and its Lisp documentation, as
+/// [`LispExp::native`] makes it.
+#[non_exhaustive]
+pub struct Native<T: LispContext> {
+    /// The callable, with the state it captured.
+    pub callback: Box<LispNative<T>>,
+    /// Lisp docstring; defaults to "No documentation provided." when absent.
+    pub doc: Cow<'static, str>,
+}

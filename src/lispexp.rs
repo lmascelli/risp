@@ -1,8 +1,8 @@
 //! Lisp values, syntax forms, symbol interning, equality, and printing.
 
 use super::{
-    ConsCell, ConsIter, Env, EvalError, FiberState, Lambda, LispContext, LispMap, LispNative,
-    LispPrimitive, LispVec, SharedAtom, SharedFiber, SharedHashTable, SharedThreadHandle,
+    ConsCell, ConsIter, Env, EvalError, FiberState, Lambda, LispContext, LispMap, LispPrimitive,
+    LispVec, Native, Primitive, SharedAtom, SharedFiber, SharedHashTable, SharedThreadHandle,
 };
 use std::{
     borrow::Cow,
@@ -152,6 +152,9 @@ fn t_name() -> &'static Arc<String> {
 /// [`PartialEq`] compares lists structurally and closures by identity; Lisp
 /// `eq` has separate semantics. [`std::fmt::Debug`] uses Lisp notation.
 ///
+/// Every variant holds one word, so that a value takes two: evaluation moves
+/// values all the time, and a function returns two words in registers.
+///
 /// New kinds of value can be added without a major version: a `match` on
 /// it outside this crate needs a `_` arm.
 #[derive(Clone)]
@@ -177,18 +180,10 @@ pub enum LispExp<T: LispContext> {
     /// A lexical closure.
     Lambda(Arc<Lambda<T>>),
     /// A native callable and its Lisp documentation.
-    Primitive {
-        /// Native implementation invoked with evaluated arguments.
-        pointer: LispPrimitive<T>,
-        /// Lisp docstring; defaults to "No documentation provided." when absent.
-        doc: Arc<Cow<'static, str>>,
-    },
+    Primitive(Arc<Primitive<T>>),
     /// A stateful host callable.
     /// Clones share its identity and captured state.
-    Native {
-        callback: Arc<LispNative<T>>,
-        doc: Arc<Cow<'static, str>>,
-    },
+    Native(Arc<Native<T>>),
     /// A shared mutable value.
     Atom(SharedAtom<T>),
     /// A mutable hash table, shared like an atom.
@@ -296,13 +291,13 @@ impl<T: LispContext> LispExp<T> {
                     }
                 }
 
-                (Primitive { pointer: a, .. }, Primitive { pointer: b, .. }) => {
-                    if a != b {
+                (Primitive(a), Primitive(b)) => {
+                    if a.pointer != b.pointer {
                         return Ok(false);
                     }
                 }
 
-                (Native { callback: a, .. }, Native { callback: b, .. }) => {
+                (Native(a), Native(b)) => {
                     if !Arc::ptr_eq(a, b) {
                         return Ok(false);
                     }
@@ -627,10 +622,10 @@ impl<T: LispContext> LispExp<T> {
     /// Use [`std::borrow::Cow::Borrowed`] for static text or
     /// [`std::borrow::Cow::Owned`] for runtime documentation. Clones share the docstring.
     pub fn primitive(pointer: LispPrimitive<T>, doc: Option<Cow<'static, str>>) -> LispExp<T> {
-        LispExp::Primitive {
+        LispExp::Primitive(Arc::new(Primitive {
             pointer,
-            doc: Arc::new(doc.unwrap_or(Cow::Borrowed("No documentation provided."))),
-        }
+            doc: doc.unwrap_or(Cow::Borrowed("No documentation provided.")),
+        }))
     }
 
     /// Create a host callable with shared, owned state.
@@ -641,9 +636,9 @@ impl<T: LispContext> LispExp<T> {
             + Sync
             + 'static,
     {
-        Self::Native {
-            callback: Arc::new(callback),
-            doc: Arc::new(doc.unwrap_or(Cow::Borrowed("No documentation provided."))),
-        }
+        Self::Native(Arc::new(Native {
+            callback: Box::new(callback),
+            doc: doc.unwrap_or(Cow::Borrowed("No documentation provided.")),
+        }))
     }
 }

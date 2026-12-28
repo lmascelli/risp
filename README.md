@@ -102,14 +102,15 @@ program. Without it kernels are interpreted.
 
 ## Speed
 
-A closure is interpreted the first times that it is called. After that Risp
-*prepares* it: it resolves, once, what each name in it stands for, and later
-calls run several times faster. Nothing has to be declared, and nothing else
-changes: values, errors, call frames and fuel are those of the interpreter,
-which still evaluates whatever a prepared closure has that is out of the
-ordinary. A function that is redefined is noticed at once. A host can turn this
-off with `LispContext::prepares_closures`. A numeric loop that has to be faster
-still can be a [kernel](#kernels).
+Risp *prepares* a closure that has a loop before its first call, and any other
+after a couple of calls: it resolves, once, what each name in it stands for, and
+calls run several times faster. A loop that is in no function is prepared before
+it starts. Nothing has to be declared, and nothing else changes: values, errors,
+call frames and fuel are those of the interpreter, which still evaluates
+whatever a prepared closure has that is out of the ordinary. A function that is
+redefined is noticed at once. A host can turn this off with
+`LispContext::prepares_closures`. A numeric loop that has to be faster still can
+be a [kernel](#kernels).
 
 To fill a vector, use `(aset v i x)`: it writes into the vector of the variable
 `v`, while `(setq v (vector-set v i x))` copies it at every turn.

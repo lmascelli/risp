@@ -193,8 +193,8 @@ pub(crate) fn know_primitives<T: LispContext>(env: &Env<T>) {
     let plain = PLAIN.iter().map(|name| (*name, Known::Plain));
     let mut found = Vec::new();
     for (name, known) in operations.chain(plain) {
-        if let Some(LispExp::Primitive { pointer, .. }) = env.get_function(name) {
-            found.push((pointer as usize, known));
+        if let Some(LispExp::Primitive(primitive)) = env.get_function(name) {
+            found.push((primitive.pointer as usize, known));
         }
     }
     let table = KNOWN.read().unwrap_or_else(PoisonError::into_inner);
@@ -283,8 +283,11 @@ pub(super) enum Node<T: LispContext> {
     Constant(LispExp<T>),
     Local(usize),
     Variable(Name),
-    /// A step whose value is that of another: a macro, and its expansion.
+    /// A step whose value is that of another.
     Then(Box<Node<T>>),
+    /// The same for the call of a macro and its expansion. The call itself is
+    /// for when the macro is another by now.
+    Macro(Box<(Node<T>, Form<T>)>),
     Set(Box<(Place, Node<T>)>),
     SetAll(Vec<(Place, Node<T>)>),
     Store(Box<(Place, Body<T>, Node<T>)>),
@@ -296,7 +299,7 @@ pub(super) enum Node<T: LispContext> {
     Progn(Body<T>),
     /// Evaluate all, and return the one at this index.
     Prog(usize, Body<T>),
-    While(Box<(Node<T>, Body<T>)>),
+    While(Box<While<T>>),
     Let(Vec<Binding<T>>, Body<T>),
     /// `let*`. The flag says that a value may be a closure, or be given the
     /// scope, and so see the variables that are bound after it.
@@ -330,11 +333,54 @@ impl<T: LispContext> Node<T> {
     }
 }
 
+pub(super) struct While<T: LispContext> {
+    pub(super) test: Node<T>,
+    pub(super) body: Body<T>,
+    pub(super) spot: Spot<T>,
+}
+
+/// `dolist` or `dotimes`.
 pub(super) struct Loop<T: LispContext> {
     pub(super) slot: usize,
     pub(super) over: Node<T>,
-    pub(super) body: Vec<Node<T>>,
+    pub(super) body: Body<T>,
     pub(super) result: Option<Node<T>>,
+    pub(super) spot: Spot<T>,
+}
+
+/// Where a loop is: all it takes to resolve it again by itself, while it runs.
+pub(super) struct Spot<T: LispContext> {
+    form: LispExp<T>,
+    at: Position,
+    scope: Vec<(Name, usize)>,
+    next: usize,
+    depth: usize,
+    /// Whether it calls a macro that has no expansion yet.
+    pub(super) expands: bool,
+    /// How many turns it makes with code that could be better: twice as many
+    /// each time.
+    pub(super) patience: u32,
+}
+
+/// How many turns a loop makes with macros that wait for their expansion, or
+/// with calls of what was redefined, before it is resolved again.
+const TURNS_BEFORE: u32 = 1;
+
+/// Whether there is a loop in FORMS, but for the closures that they make.
+pub(super) fn has_loop<T: LispContext>(forms: &[LispExp<T>], depth: usize) -> bool {
+    depth < MAX_DEPTH
+        && forms.iter().any(|form| match form {
+            LispExp::Form(items) => match items.first() {
+                Some(LispExp::Symbol(head)) => match head.as_str() {
+                    "while" | "dolist" | "dotimes" => true,
+                    "quote" | "backquote" | "function" | "lambda" | "fiber" => false,
+                    "defun" | "defmacro" | "defkernel" => false,
+                    _ => has_loop(&items[1..], depth + 1),
+                },
+                _ => has_loop(items, depth + 1),
+            },
+            _ => false,
+        })
 }
 
 /// Resolve the body of LAMBDA, with the functions and macros that its scope
@@ -345,35 +391,49 @@ pub(super) fn compile<T: LispContext>(
     patience: u32,
     ctx: &T,
 ) -> Code<T> {
-    let mut compiler = Compiler {
-        env: &lambda.env,
-        expansions_are_kept: ctx.cache_macro_expansions(),
-        uses: Vec::new(),
-        used: HashMap::new(),
-        locals: Locals::default(),
-        at: 0,
-        scope: Vec::new(),
-        next: 0,
-        slots: 0,
-        depth: 0,
-        lends: 0,
-    };
+    let mut compiler = Compiler::new(&lambda.env, ctx);
     let params = lambda.params.iter().chain(&lambda.optionals);
     for name in params.chain(&lambda.rest) {
         let slot = compiler.reserve(1);
         compiler.declare(name, slot);
     }
     let body = compiler.nodes(&lambda.body);
-    Code {
-        body,
-        slots: compiler.slots,
-        locals: Arc::new(compiler.locals),
-        uses: compiler.uses,
-        epoch: AtomicU64::new(epoch),
-        improvable: AtomicBool::new(false),
-        patience,
-        next: OnceLock::new(),
-    }
+    compiler.code(body, epoch, patience)
+}
+
+/// Resolve FORM, which is in no prepared closure, to evaluate it once in ENV.
+pub(super) fn compile_form<T: LispContext>(
+    form: &LispExp<T>,
+    env: &Arc<Env<T>>,
+    epoch: u64,
+    ctx: &T,
+) -> Code<T> {
+    let mut compiler = Compiler::new(env, ctx);
+    let body = vec![compiler.node(form)];
+    compiler.code(body, epoch, 0)
+}
+
+/// Resolve the loop at SPOT again, in ENV. LOCALS are those of the code that
+/// it was in: their slots and positions remain what they are.
+pub(super) fn compile_again<T: LispContext>(
+    spot: &Spot<T>,
+    locals: &Locals,
+    env: &Arc<Env<T>>,
+    epoch: u64,
+    ctx: &T,
+) -> Code<T> {
+    let mut compiler = Compiler {
+        locals: locals.clone(),
+        at: spot.at,
+        scope: spot.scope.clone(),
+        next: spot.next,
+        slots: spot.next,
+        depth: spot.depth,
+        patience: spot.patience.saturating_mul(2),
+        ..Compiler::new(env, ctx)
+    };
+    let body = vec![compiler.node(&spot.form)];
+    compiler.code(body, epoch, 0)
 }
 
 struct Compiler<'l, T: LispContext> {
@@ -394,9 +454,44 @@ struct Compiler<'l, T: LispContext> {
     depth: usize,
     /// How many nodes so far lend the scope to something.
     lends: usize,
+    /// How many of them wait for the expansion of a macro.
+    expands: usize,
+    /// That of the next loop.
+    patience: u32,
 }
 
-impl<T: LispContext> Compiler<'_, T> {
+impl<'l, T: LispContext> Compiler<'l, T> {
+    fn new(env: &'l Arc<Env<T>>, ctx: &T) -> Self {
+        Self {
+            env,
+            expansions_are_kept: ctx.cache_macro_expansions(),
+            uses: Vec::new(),
+            used: HashMap::new(),
+            locals: Locals::default(),
+            at: 0,
+            scope: Vec::new(),
+            next: 0,
+            slots: 0,
+            depth: 0,
+            lends: 0,
+            expands: 0,
+            patience: TURNS_BEFORE,
+        }
+    }
+
+    fn code(self, body: Vec<Node<T>>, epoch: u64, patience: u32) -> Code<T> {
+        Code {
+            body,
+            slots: self.slots,
+            locals: Arc::new(self.locals),
+            uses: self.uses,
+            epoch: AtomicU64::new(epoch),
+            improvable: AtomicBool::new(false),
+            patience,
+            next: OnceLock::new(),
+        }
+    }
+
     fn reserve(&mut self, count: usize) -> usize {
         let first = self.next;
         self.next += count;
@@ -421,6 +516,19 @@ impl<T: LispContext> Compiler<'_, T> {
         match scope.find(|(bound, _)| Arc::ptr_eq(bound, &name)) {
             Some((_, slot)) => Place::Slot(*slot),
             None => Place::Outside(name),
+        }
+    }
+
+    /// The spot of the loop FORM, before anything in it is resolved.
+    fn spot(&mut self, form: &LispExp<T>) -> Spot<T> {
+        Spot {
+            form: form.clone(),
+            at: self.at,
+            scope: self.scope.clone(),
+            next: self.next,
+            depth: self.depth - 1,
+            expands: false,
+            patience: std::mem::replace(&mut self.patience, TURNS_BEFORE),
         }
     }
 
@@ -474,15 +582,16 @@ impl<T: LispContext> Compiler<'_, T> {
         match form.split_first() {
             None => Some(Node::Constant(LispExp::nil())),
             Some((LispExp::Symbol(head), args)) if SPECIAL_FORMS.contains(&head.as_str()) => {
-                self.special(head, args)
+                self.special(exp, head, args)
             }
             Some((LispExp::Symbol(head), args)) => Some(self.call(head, exp, form, args)),
             Some(_) => None,
         }
     }
 
-    /// A special form, unless it is malformed or one of the rare ones.
-    fn special(&mut self, head: &Name, args: &[LispExp<T>]) -> Option<Node<T>> {
+    /// The special form EXP, unless it is malformed or one of the rare ones.
+    fn special(&mut self, exp: &LispExp<T>, head: &Name, args: &[LispExp<T>]) -> Option<Node<T>> {
+        let expands = self.expands;
         Some(match (head.as_str(), args) {
             ("quote", [data]) => Node::Constant(data.clone()),
             ("function", [LispExp::Cons(_)]) => return None,
@@ -527,7 +636,11 @@ impl<T: LispContext> Compiler<'_, T> {
             ("prog1", [_, ..]) => Node::Prog(0, self.nodes(args)),
             ("prog2", [_, _, ..]) => Node::Prog(1, self.nodes(args)),
             ("while", [test, body @ ..]) => {
-                Node::While(Box::new((self.node(test), self.nodes(body))))
+                let mut spot = self.spot(exp);
+                let test = self.node(test);
+                let body = self.nodes(body);
+                spot.expands = self.expands > expands;
+                Node::While(Box::new(While { test, body, spot }))
             }
             ("setq", [_, ..]) => {
                 let mut sets = Vec::with_capacity(args.len() / 2);
@@ -603,15 +716,18 @@ impl<T: LispContext> Compiler<'_, T> {
                 if is_reserved_binding_name(name) {
                     return None;
                 }
+                let spot = self.spot(exp);
                 let over = self.node(over);
                 let slot = self.reserve(1);
                 self.declare(name, slot);
-                let made = Box::new(Loop {
+                let mut made = Box::new(Loop {
                     slot,
                     over,
                     body: self.nodes(body),
                     result: result.map(|result| self.node(result)),
+                    spot,
                 });
+                made.spot.expands = self.expands > expands;
                 match head.as_str() {
                     "dolist" => Node::Dolist(made),
                     _ => Node::Dotimes(made),
@@ -715,10 +831,14 @@ impl<T: LispContext> Compiler<'_, T> {
         let (index, expander) = self.look_up(head);
         if let Some(expander) = expander {
             let kept = self.expansions_are_kept;
+            self.lends += 1;
             return match kept.then(|| expansions::get(form, &expander)).flatten() {
-                Some(expansion) => Node::Then(Box::new(self.node(&expansion))),
+                Some(expansion) => {
+                    let expansion = self.node(&expansion);
+                    Node::Macro(Box::new((expansion, self.form(exp, false))))
+                }
                 None => {
-                    self.lends += 1;
+                    self.expands += usize::from(kept);
                     Node::Form(Box::new(self.form(exp, kept)))
                 }
             };
@@ -767,7 +887,7 @@ impl<T: LispContext> Target<T> {
             Self::Closure(lambda) => Self::Closure(lambda.clone()),
             Self::Plain(pointer) => Self::Plain(*pointer),
             Self::Primitive(pointer) => Self::Primitive(*pointer),
-            Self::Native(callback) => Self::Native(callback.clone()),
+            Self::Native(native) => Self::Native(native.clone()),
             Self::Unknown => Self::Unknown,
         }
     }
@@ -776,11 +896,11 @@ impl<T: LispContext> Target<T> {
 fn target_of<T: LispContext>(function: Option<LispExp<T>>) -> Target<T> {
     match function {
         Some(LispExp::Lambda(lambda)) => Target::Closure(Arc::downgrade(&lambda)),
-        Some(LispExp::Primitive { pointer, .. }) => match known(pointer as usize) {
-            Some(_) => Target::Plain(pointer),
-            None => Target::Primitive(pointer),
+        Some(LispExp::Primitive(primitive)) => match known(primitive.pointer as usize) {
+            Some(_) => Target::Plain(primitive.pointer),
+            None => Target::Primitive(primitive.pointer),
         },
-        Some(LispExp::Native { callback, .. }) => Target::Native(callback),
+        Some(LispExp::Native(native)) => Target::Native(native),
         _ => Target::Unknown,
     }
 }

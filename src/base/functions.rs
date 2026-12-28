@@ -178,9 +178,8 @@ fn primitive_function_doc<T: LispContext>(
                         };
                         Ok(LispExp::string(doc))
                     }
-                    LispExp::Primitive { pointer: _, doc } | LispExp::Native { doc, .. } => {
-                        Ok(LispExp::string(doc.to_string()))
-                    }
+                    LispExp::Primitive(primitive) => Ok(LispExp::string(primitive.doc.to_string())),
+                    LispExp::Native(native) => Ok(LispExp::string(native.doc.to_string())),
                     _ => Ok(LispExp::nil()),
                 }
             } else {
