@@ -1,5 +1,6 @@
 //! List primitives. Traversals charge fuel per element.
 use super::*;
+use std::slice::from_ref;
 
 const ADD_TO_LIST_DOC: &str = "(add-to-list LIST-VAR &rest ELEMENTS): Prepend each of \
                  ELEMENTS not already `member` of the list bound to LIST-VAR, \
@@ -227,7 +228,10 @@ fn primitive_list<T: LispContext>(
     _env: Arc<Env<T>>,
     _ctx: &T,
 ) -> Result<LispExp<T>, EvalError<T>> {
-    Ok(LispExp::proper_list(args.to_vec()))
+    Ok(args
+        .iter()
+        .rev()
+        .fold(LispExp::nil(), |cdr, car| LispExp::cons(car.clone(), cdr)))
 }
 
 const NTH_DOC: &str = "(nth N LIST): Return the Nth element of LIST (zero-indexed), \
@@ -647,10 +651,10 @@ fn primitive_mapcar<T: LispContext>(
     ctx: &T,
 ) -> Result<LispExp<T>, EvalError<T>> {
     exact_arity(args, 2)?;
-    let list = expect_list_or_vector(&args[1], ctx)?;
-    let mut result = Vec::with_capacity(list.len());
-    for item in list {
-        result.push(call_callable(&args[0], &[item], env.clone(), ctx)?);
+    let (count, items) = paid_elements(&args[1], ctx)?;
+    let mut result = Vec::with_capacity(count);
+    for item in items {
+        result.push(call_callable(&args[0], from_ref(item), env.clone(), ctx)?);
     }
     Ok(LispExp::proper_list(result))
 }
@@ -668,9 +672,9 @@ fn primitive_mapc<T: LispContext>(
     ctx: &T,
 ) -> Result<LispExp<T>, EvalError<T>> {
     exact_arity(args, 2)?;
-    let list = expect_list_or_vector(&args[1], ctx)?;
-    for item in &list {
-        call_callable(&args[0], std::slice::from_ref(item), env.clone(), ctx)?;
+    let (_, items) = paid_elements(&args[1], ctx)?;
+    for item in items {
+        call_callable(&args[0], from_ref(item), env.clone(), ctx)?;
     }
     Ok(args[1].clone())
 }

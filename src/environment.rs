@@ -108,25 +108,26 @@ impl<T: LispContext> Entries<T> {
         }
     }
 
-    /// Replace the value of `name`, returning the old one, or give the new
-    /// one back when there is no such name.
-    fn replace(&mut self, name: &Name, value: LispExp<T>) -> Result<LispExp<T>, LispExp<T>> {
+    /// Swap `value` with that of `name`. Returns whether there is such a name.
+    fn swap(&mut self, name: &Name, value: &mut LispExp<T>) -> bool {
         match self.find(name) {
-            Some(Found::Here(slot)) => Ok(std::mem::replace(slot, value)),
+            Some(Found::Here(slot)) => std::mem::swap(slot, value),
             Some(Found::Away(home, slot)) => {
-                Ok(home.with_slot(slot, |slot| std::mem::replace(slot, value)))
+                home.with_slot(slot, |slot| std::mem::swap(slot, value));
             }
-            Some(Found::Linked(scope)) => scope.variables.update(name, filter_bit(name), value),
-            None => Err(value),
+            Some(Found::Linked(scope)) => {
+                return scope.variables.swap(name, filter_bit(name), value);
+            }
+            None => return false,
         }
+        true
     }
 
     /// Bind `name`, returning the value it replaces.
-    fn insert(&mut self, name: Name, value: LispExp<T>) -> Option<LispExp<T>> {
-        let value = match self.replace(&name, value) {
-            Ok(old) => return Some(old),
-            Err(value) => value,
-        };
+    fn insert(&mut self, name: Name, mut value: LispExp<T>) -> Option<LispExp<T>> {
+        if self.swap(&name, &mut value) {
+            return Some(value);
+        }
         match self {
             Self::Frame(frame) => frame.add(name, value),
             Self::Linked(own, ..) => own.push((name, value)),
@@ -264,13 +265,35 @@ impl<T: LispContext> Table<T> {
     }
 
     fn get(&self, name: &Name, bit: u64) -> Option<LispExp<T>> {
+        self.read(name, bit, LispExp::clone)
+    }
+
+    /// What `with` makes of the value of `name`. It is called with this table
+    /// locked, and is not to release anything.
+    #[inline]
+    fn read<R>(&self, name: &Name, bit: u64, with: impl FnOnce(&LispExp<T>) -> R) -> Option<R> {
         if !self.may_hold(bit) {
             return None;
         }
-        self.entries
+        let entries = self
+            .entries
             .read()
-            .expect("Failed to acquire read lock on env")
-            .get(name)
+            .expect("Failed to acquire read lock on env");
+        let value = match &*entries {
+            Entries::Few(list) => list
+                .iter()
+                .find(|(key, _)| Arc::ptr_eq(key, name))
+                .map(|(_, value)| value),
+            Entries::Many(map) => map.get(&address(name)).map(|(_, value)| value),
+            Entries::Frame(frame) => frame.here(name),
+            Entries::Linked(..) => None,
+        };
+        if value.is_some() || matches!(*entries, Entries::Few(_) | Entries::Many(_)) {
+            return value.map(with);
+        }
+        let copy = entries.get(name);
+        drop(entries);
+        copy.map(|value| with(&value))
     }
 
     /// Bind `name`, which is interned, returning the value it replaces.
@@ -285,16 +308,15 @@ impl<T: LispContext> Table<T> {
         entries.insert(name, value)
     }
 
-    /// Replace the binding of `name`, returning the old value, or give the
-    /// new one back when this table does not bind the name.
-    fn update(&self, name: &Name, bit: u64, value: LispExp<T>) -> Result<LispExp<T>, LispExp<T>> {
-        if !self.may_hold(bit) {
-            return Err(value);
-        }
-        self.entries
-            .write()
-            .expect("Failed to acquire write lock on env")
-            .replace(name, value)
+    /// Swap `value` with that of `name`, for the caller to drop the old one
+    /// after the lock is released. Returns whether this table binds the name.
+    fn swap(&self, name: &Name, bit: u64, value: &mut LispExp<T>) -> bool {
+        self.may_hold(bit)
+            && self
+                .entries
+                .write()
+                .expect("Failed to acquire write lock on env")
+                .swap(name, value)
     }
 
     /// Let this table, that of a scope with a frame, find what `scope` binds
@@ -337,13 +359,17 @@ impl<T: LispContext> Table<T> {
     }
 
     /// Whether anything is bound here, for a table that is mostly empty.
+    #[inline]
     fn has_any(&self) -> bool {
-        self.filter.load(Ordering::Relaxed) != 0
-            && !self
-                .entries
-                .read()
-                .expect("Failed to acquire read lock on env")
-                .is_empty()
+        self.filter.load(Ordering::Relaxed) != 0 && self.has_some_still()
+    }
+
+    fn has_some_still(&self) -> bool {
+        !self
+            .entries
+            .read()
+            .expect("Failed to acquire read lock on env")
+            .is_empty()
     }
 
     fn collect_names(&self, into: &mut Vec<String>) {
@@ -701,6 +727,23 @@ impl<T: LispContext> Env<T> {
         self.lookup(Namespace::Variables, name)
     }
 
+    /// The number bound to an interned name, if it is bound to one.
+    #[inline(never)]
+    pub(crate) fn number(&self, name: &Name) -> Option<f64> {
+        let bit = filter_bit(name);
+        let mut env = self;
+        loop {
+            let found = env.variables.read(name, bit, |value| match value {
+                LispExp::Number(n) => Some(*n),
+                _ => None,
+            });
+            if let Some(number) = found {
+                return number;
+            }
+            env = env.parent.as_deref()?;
+        }
+    }
+
     /// Return a finite numeric binding greater than or equal to `floor`.
     ///
     /// Returns `None` for an unbound name, another value type, or an invalid number.
@@ -746,19 +789,14 @@ impl<T: LispContext> Env<T> {
     fn assign_interned(&self, name: &Name, mut val: LispExp<T>) -> Result<(), LispExp<T>> {
         let bit = filter_bit(name);
         let mut env = self;
-        loop {
-            match env.variables.update(name, bit, val) {
-                Ok(previous) => {
-                    drop(previous);
-                    return Ok(());
-                }
-                Err(back) => val = back,
-            }
+        // It becomes the old value, which is dropped here: no lock is held.
+        while !env.variables.swap(name, bit, &mut val) {
             match env.parent.as_deref() {
                 Some(parent) => env = parent,
                 None => return Err(val),
             }
         }
+        Ok(())
     }
 
     /// Do `change` to the nearest binding of a symbol's name, where it is, and

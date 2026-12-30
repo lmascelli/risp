@@ -3,7 +3,7 @@ use super::compile::{
     Binding, Call, Form, Handler, Loop, Node, One, Order, Place, Spot, Template, Two, While,
     compile_again, compile_form, has_loop,
 };
-use super::slots::{Position, Slots};
+use super::slots::{Position, Slots, release};
 use super::{Code, Frame, LEAST_TURNS, Prepared, Target, epoch, prepares, ready};
 use crate::base::resolve_function;
 use crate::environment::Name;
@@ -14,6 +14,7 @@ use crate::{
     Env, EvalError, Lambda, LispContext, LispExp, LispVec, condition_matches, error_data,
     error_symbol, eval,
 };
+use std::borrow::Cow;
 use std::iter::Peekable;
 use std::ops::ControlFlow;
 use std::sync::atomic::Ordering;
@@ -39,8 +40,45 @@ enum End<T: LispContext> {
     Value(LispExp<T>),
     /// With a call of this closure, whose frame is pushed.
     Call(Arc<Lambda<T>>, Vec<LispExp<T>>),
+    /// With a call of the same one.
+    Again(Vec<LispExp<T>>),
     /// With this form, for the interpreter.
     Form(LispExp<T>, Arc<Env<T>>),
+}
+
+/// Empty vectors, for the arguments of the next calls: those of closures that
+/// have returned, so that a call takes no memory of its own.
+struct Spare<T: LispContext> {
+    /// One of them has its place here: a primitive that calls a closure makes
+    /// this anew each time, and most of those call nothing else.
+    one: Vec<LispExp<T>>,
+    others: Vec<Vec<LispExp<T>>>,
+}
+
+impl<T: LispContext> Spare<T> {
+    fn new() -> Self {
+        Self {
+            one: Vec::new(),
+            others: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn take(&mut self) -> Vec<LispExp<T>> {
+        match self.others.pop() {
+            Some(other) => other,
+            None => std::mem::take(&mut self.one),
+        }
+    }
+
+    #[inline]
+    fn give(&mut self, empty: Vec<LispExp<T>>) {
+        if self.one.capacity() == 0 {
+            self.one = empty;
+        } else {
+            self.others.push(empty);
+        }
+    }
 }
 
 /// Call LAMBDA, whose code is CODE, and the closures that it tail-calls. FRAMED
@@ -52,20 +90,53 @@ pub(crate) fn enter<T: LispContext>(
     args: Vec<LispExp<T>>,
     ctx: &T,
 ) -> Result<EvalStep<T>, Failure<T>> {
-    let _depth = EvalDepthGuard::enter(ctx)?;
-    let mut end = run(lambda, code, framed, args, ctx);
+    enter_with(lambda, code, framed, args, &mut Spare::new(), ctx)
+}
+
+fn enter_with<T: LispContext>(
+    lambda: &Arc<Lambda<T>>,
+    code: &Code<T>,
+    framed: bool,
+    args: Vec<LispExp<T>>,
+    spare: &mut Spare<T>,
+    ctx: &T,
+) -> Result<EvalStep<T>, Failure<T>> {
+    let _depth = match EvalDepthGuard::enter(ctx) {
+        Ok(depth) => depth,
+        Err(error) => return Err(boxed(error)),
+    };
+    let mut end = run(lambda, code, framed, args, spare, ctx);
+    let mut called = None;
     loop {
-        let (next, args) = match end {
-            Ok(End::Call(next, args)) => (next, args),
+        let args = match end {
+            Ok(End::Call(next, args)) => {
+                called = Some(next);
+                args
+            }
+            Ok(End::Again(args)) => args,
             Ok(End::Value(value)) => return Ok(EvalStep::Done(value)),
             Ok(End::Form(form, env)) => return Ok(EvalStep::TailCall(form, env)),
             Err(error) => return Err(error),
         };
-        end = match ready(&next, ctx) {
-            Some(code) => run(&next, code, true, args, ctx),
-            None => return call_interpreted(&next, &args, ctx, false).map_err(boxed),
+        let next = called.as_ref().unwrap_or(lambda);
+        end = match ready(next, ctx) {
+            Some(code) => run(next, code, true, args, spare, ctx),
+            None => return interpret(next, &args, ctx),
         };
     }
+}
+
+/// Let the interpreter call LAMBDA, which has no code. This, and what else is
+/// rare on the way of a call, is apart for a recursion not to have it on the
+/// stack at each level.
+#[cold]
+#[inline(never)]
+fn interpret<T: LispContext>(
+    lambda: &Arc<Lambda<T>>,
+    args: &[LispExp<T>],
+    ctx: &T,
+) -> Result<EvalStep<T>, Failure<T>> {
+    call_interpreted(lambda, args, ctx, false).map_err(boxed)
 }
 
 /// Call LAMBDA for a primitive, without a call frame, if it has code.
@@ -105,7 +176,7 @@ pub(crate) fn rest_of_while<T: LispContext>(
     in_place(form, env, ctx, |run, node| match node {
         Node::While(parts) => {
             let value = std::mem::replace(value, LispExp::nil());
-            Some(run.value_of_while(parts, Some(value)))
+            Some(run.turns_of_while(parts, Some(value)))
         }
         _ => None,
     })
@@ -141,7 +212,7 @@ pub(crate) fn let_with_loop<T: LispContext>(
     }
     in_place(form, env, ctx, |run, node| match node {
         Node::Let(bindings, body) => Some(run.value_of_let(bindings, body)),
-        Node::LetSeq(bindings, seen, body) => Some(run.value_of_let_seq(bindings, *seen, body)),
+        Node::LetSeq(..) => Some(run.value_of_let_seq(node)),
         _ => None,
     })
 }
@@ -165,7 +236,8 @@ fn in_place<T: LispContext>(
 ) -> InPlace<T> {
     let code = compile_form(&LispExp::Form(form.clone()), env, epoch(), ctx);
     let slots = Slots::new(Vec::new(), code.slots);
-    let mut run = Run::new(ctx, &code, slots, env.clone());
+    let mut spare = Spare::new();
+    let mut run = Run::new(ctx, &code, slots, env, &mut spare);
     run.inner.given = true;
     let answer = what(&mut run, &code.body[0])?;
     let answer = run.pay().and(answer);
@@ -186,14 +258,14 @@ fn finish<T: LispContext>(step: Result<EvalStep<T>, Failure<T>>, ctx: &T) -> Ans
 fn parameters<T: LispContext>(
     lambda: &Lambda<T>,
     args: &mut Vec<LispExp<T>>,
-) -> Result<(), EvalError<T>> {
+) -> Result<(), Failure<T>> {
     let min = lambda.params.len();
     let max = min + lambda.optionals.len();
     if args.len() < min || (lambda.rest.is_none() && args.len() > max) {
-        return Err(EvalError::WrongNumberOfArguments {
+        return Err(boxed(EvalError::WrongNumberOfArguments {
             expected: if args.len() < min { min } else { max },
             got: args.len(),
-        });
+        }));
     }
     let rest = lambda.rest.as_ref().map(|_| {
         let from = max.min(args.len());
@@ -204,12 +276,249 @@ fn parameters<T: LispContext>(
     Ok(())
 }
 
+/// The value of NODE where it is, if it is in view: that of a constant or a
+/// variable, or a part of one. CELLS counts those that `nth` goes through.
+#[inline(always)]
+fn look<'r, T: LispContext>(
+    slots: &'r Slots<T>,
+    node: &'r Node<T>,
+    cells: &mut u32,
+) -> Option<&'r LispExp<T>> {
+    match node {
+        Node::Local(slot) => slots.here(*slot),
+        Node::Constant(value) => Some(value),
+        _ => look_inside(slots, node, cells),
+    }
+}
+
+/// The same for the part that NODE takes from a list.
+#[inline(never)]
+fn look_inside<'r, T: LispContext>(
+    slots: &'r Slots<T>,
+    node: &'r Node<T>,
+    cells: &mut u32,
+) -> Option<&'r LispExp<T>> {
+    match node {
+        Node::One(one @ (One::Car | One::Cdr), _, parts) => {
+            let list = look(slots, &parts.0, cells)?;
+            match list {
+                LispExp::Cons(cell) if *one == One::Car => Some(&cell.car),
+                LispExp::Cons(cell) => Some(&cell.cdr),
+                // A part of nil is nil.
+                LispExp::Symbol(name) if name.as_str() == "nil" => Some(list),
+                _ => None,
+            }
+        }
+        Node::Two(Two::Nth, _, parts) => {
+            let LispExp::Number(n) = look(slots, &parts.0, cells)? else {
+                return None;
+            };
+            nth(*n, look(slots, &parts.1, cells)?, cells)
+        }
+        _ => None,
+    }
+}
+
+/// The number that NODE comes to, if it is one that is computed. It stays in a
+/// register, while a value takes memory.
+#[inline(always)]
+fn number<T: LispContext>(
+    slots: &Slots<T>,
+    scope: &Scope<'_, T>,
+    node: &Node<T>,
+    cells: &mut u32,
+) -> Option<f64> {
+    match node {
+        Node::Local(slot) => as_number(slots.here(*slot)?),
+        Node::Constant(value) => as_number(value),
+        _ => number_inside(slots, scope, node, cells),
+    }
+}
+
+#[inline(never)]
+fn number_inside<T: LispContext>(
+    slots: &Slots<T>,
+    scope: &Scope<'_, T>,
+    node: &Node<T>,
+    cells: &mut u32,
+) -> Option<f64> {
+    match node {
+        Node::One(one, _, parts) if one.is_arithmetic() => {
+            number(slots, scope, &parts.0, cells).map(|n| one.apply(n))
+        }
+        Node::Two(two, _, parts) if two.is_arithmetic() => {
+            let x = number(slots, scope, &parts.0, cells)?;
+            let y = number(slots, scope, &parts.1, cells)?;
+            arithmetic(*two, x, y)
+        }
+        Node::Two(Two::Aref, _, parts) => as_number(item(slots, scope, parts, cells)?),
+        Node::Variable(name) => scope.number(name),
+        _ => as_number(look_inside(slots, node, cells)?),
+    }
+}
+
+/// The element at N of LIST where it is, if it is among the first: the
+/// primitive pays for each cell before it goes on. If it is there, or past the
+/// end, CELLS counts those.
+#[inline]
+fn nth<'l, T: LispContext>(
+    n: f64,
+    list: &'l LispExp<T>,
+    cells: &mut u32,
+) -> Option<&'l LispExp<T>> {
+    if !(0.0..f64::from(DEBT)).contains(&n) {
+        return None;
+    }
+    let n = n as u32;
+    let mut tail = list;
+    let mut count = 0;
+    while let LispExp::Cons(cell) = tail {
+        count += 1;
+        if count > n {
+            *cells += count;
+            return Some(&cell.car);
+        }
+        tail = &cell.cdr;
+    }
+    // Past the end there is nil, which is there if the list is a proper one.
+    if !matches!(tail, LispExp::Symbol(name) if name.as_str() == "nil") {
+        return None;
+    }
+    *cells += count;
+    Some(tail)
+}
+
+/// The element at N of ITEMS, if there is one.
+#[inline(always)]
+fn element<T: LispContext>(items: &LispVec<T>, n: f64) -> Option<&LispExp<T>> {
+    let index = n as u32;
+    if f64::from(index) != n {
+        return None;
+    }
+    items.get(index as usize)
+}
+
+/// The element that `aref` of PARTS comes to where it is, if they are a vector
+/// in view and an index that is computed.
+#[inline(never)]
+fn item<'r, T: LispContext>(
+    slots: &'r Slots<T>,
+    scope: &Scope<'_, T>,
+    parts: &'r Operands<T>,
+    cells: &mut u32,
+) -> Option<&'r LispExp<T>> {
+    let n = number(slots, scope, &parts.1, cells)?;
+    match look(slots, &parts.0, cells)? {
+        LispExp::Vector(items) => element(items, n),
+        _ => None,
+    }
+}
+
+/// What ONE comes to on VALUE, if it is as easy as most.
+#[inline(always)]
+fn easy_one<T: LispContext>(one: One, value: &LispExp<T>) -> Option<LispExp<T>> {
+    Some(match (one, value) {
+        (_, LispExp::Number(n)) if one.is_arithmetic() => LispExp::number(one.apply(*n)),
+        (One::Car, LispExp::Cons(cell)) => cell.car.clone(),
+        (One::Cdr, LispExp::Cons(cell)) => cell.cdr.clone(),
+        _ => LispExp::boolean(easy_test(one, value)?),
+    })
+}
+
+/// The same for an operation that answers a question.
+#[inline(always)]
+fn easy_test<T: LispContext>(one: One, value: &LispExp<T>) -> Option<bool> {
+    Some(match (one, value) {
+        (One::Not | One::NotTest, _) => value.is_nil(),
+        (One::IsCons, _) => matches!(value, LispExp::Cons(_)),
+        (One::IsString, _) => matches!(value, LispExp::String(_)),
+        (One::IsNumber, _) => matches!(value, LispExp::Number(_)),
+        (One::IsSymbol, _) => matches!(value, LispExp::Symbol(_)),
+        (One::Car, LispExp::Cons(cell)) => cell.car.is_truthy(),
+        (One::Cdr, LispExp::Cons(cell)) => cell.cdr.is_truthy(),
+        (One::Car | One::Cdr, _) if value.is_nil() => false,
+        _ => return None,
+    })
+}
+
+#[inline(always)]
+fn as_number<T: LispContext>(value: &LispExp<T>) -> Option<f64> {
+    match value {
+        LispExp::Number(n) => Some(*n),
+        _ => None,
+    }
+}
+
+/// The number that TWO makes of X and Y, if it does.
+#[inline(always)]
+fn arithmetic(two: Two, x: f64, y: f64) -> Option<f64> {
+    Some(match two {
+        // From zero, as the primitive adds.
+        Two::Add => 0.0 + x + y,
+        Two::Subtract => x - y,
+        Two::Multiply => x * y,
+        Two::Divide if y != 0.0 => x / y,
+        Two::Max => crate::base::larger(x, y),
+        Two::Min => crate::base::smaller(x, y),
+        _ => return None,
+    })
+}
+
+/// What TWO comes to on A and B, if it is as easy as most. OWED gets what it
+/// costs besides the step.
+#[inline(always)]
+fn easy_two<T: LispContext>(
+    two: Two,
+    a: &LispExp<T>,
+    b: &LispExp<T>,
+    owed: &mut u32,
+) -> Option<LispExp<T>> {
+    if let (LispExp::Number(x), LispExp::Number(y)) = (a, b)
+        && let Some(number) = arithmetic(two, *x, *y)
+    {
+        return Some(LispExp::number(number));
+    }
+    match (two, a, b) {
+        (Two::Aref, LispExp::Vector(items), LispExp::Number(n)) => element(items, *n).cloned(),
+        (Two::Nth, LispExp::Number(n), list) => nth(*n, list, owed).cloned(),
+        _ => comparison(two, a, b, owed).map(LispExp::boolean),
+    }
+}
+
+/// Whether that is non-nil, if it is an easy one to tell.
+#[inline(always)]
+fn comparison<T: LispContext>(
+    two: Two,
+    a: &LispExp<T>,
+    b: &LispExp<T>,
+    owed: &mut u32,
+) -> Option<bool> {
+    Some(match (two, a, b) {
+        (Two::Compare(order), LispExp::Number(a), LispExp::Number(b)) => order.holds(*a, *b),
+        (Two::Same, a, b) => crate::base::is_eq(a, b),
+        // One unit for a pair of atoms, as `equal` charges.
+        (Two::Equal, LispExp::Symbol(a), LispExp::Symbol(b))
+        | (Two::Equal, LispExp::String(a), LispExp::String(b)) => {
+            *owed += 1;
+            a == b
+        }
+        (Two::Equal, LispExp::Number(a), LispExp::Number(b)) => {
+            *owed += 1;
+            a == b
+        }
+        (Two::Nth, LispExp::Number(n), list) => nth(*n, list, owed)?.is_truthy(),
+        (Two::Aref, LispExp::Vector(items), LispExp::Number(n)) => element(items, *n)?.is_truthy(),
+        _ => return None,
+    })
+}
+
 /// Run CODE, that of LAMBDA, once.
 fn run<T: LispContext>(
-    lambda: &Lambda<T>,
+    lambda: &Arc<Lambda<T>>,
     code: &Code<T>,
     framed: bool,
     mut args: Vec<LispExp<T>>,
+    spare: &mut Spare<T>,
     ctx: &T,
 ) -> Result<End<T>, Failure<T>> {
     let simple = lambda.optionals.is_empty() && lambda.rest.is_none();
@@ -217,18 +526,39 @@ fn run<T: LispContext>(
         parameters(lambda, &mut args)?;
     }
     let slots = Slots::new(args, code.slots);
-    let mut run = Run::new(ctx, code, slots, lambda.env.clone());
+    let mut run = Run::new(ctx, code, slots, &lambda.env, spare);
+    run.lambda = Some(lambda);
     let end = run.body(framed);
     // What a failed run did has its price too. If there is no fuel for that,
     // the interpreter would not have come as far as the failure.
-    match run.pay() {
+    let paid = run.pay();
+    run.spare.give(run.slots.into_empty());
+    match paid {
         Ok(()) => end,
         Err(error) => Err(error),
     }
 }
 
+/// Whether CALLEE is LAMBDA. A weak reference keeps the address from being that
+/// of another.
+#[inline(always)]
+fn is_that<T: LispContext>(callee: &Weak<Lambda<T>>, lambda: &Arc<Lambda<T>>) -> bool {
+    std::ptr::eq(callee.as_ptr(), Arc::as_ptr(lambda))
+}
+
+/// The parts of an `if`: the test, and what follows when it is true or not.
+type Branches<T> = (Node<T>, Vec<Node<T>>, Vec<Node<T>>);
+
+/// What an operation is done on, and its call for when it is not an easy one.
+type Operand<T> = (Node<T>, Call<T>);
+type Operands<T> = (Node<T>, Node<T>, Call<T>);
+
 /// What a form with clauses comes to: a value, or the body of a clause.
 type Chosen<'n, T> = ControlFlow<LispExp<T>, &'n [Node<T>]>;
+
+/// That of the closure, which has it for as long as the run lasts, or one that
+/// the run made in it.
+type Scope<'c, T> = Cow<'c, Arc<Env<T>>>;
 
 /// The scope that the run is in: that of the function, or that of the
 /// innermost `let` or loop.
@@ -242,8 +572,10 @@ struct Inner {
     given: bool,
 }
 
-/// The scopes lent that something kept.
-struct Kept<T: LispContext> {
+/// The scopes lent that something kept: for most runs there are none.
+struct Kept<T: LispContext>(Option<Box<KeptScopes<T>>>);
+
+struct KeptScopes<T: LispContext> {
     /// Each with how many there were before. Some are gone.
     scopes: Vec<(usize, Weak<Env<T>>)>,
     count: usize,
@@ -255,16 +587,21 @@ struct Kept<T: LispContext> {
 struct Run<'c, T: LispContext> {
     ctx: &'c T,
     code: &'c Code<T>,
+    /// The closure that this is a call of, if it is one. Whoever called it has
+    /// it, so it calls itself without one more owner to count, which takes
+    /// longer than many a node.
+    lambda: Option<&'c Arc<Lambda<T>>>,
     slots: Slots<T>,
     /// What is around the variables: the scope of the closure, and inside it
     /// those with what was bound by name meanwhile, `added` of them.
-    scope: Arc<Env<T>>,
+    scope: Scope<'c, T>,
     added: usize,
     inner: Inner,
     kept: Kept<T>,
     /// The scope lent last, to be lent again. The run alone has it, except
     /// while it is lent.
     frame: Option<Arc<Env<T>>>,
+    spare: &'c mut Spare<T>,
     /// Fuel for the nodes evaluated since it was last paid.
     owed: u32,
     /// The last change of functions and macros that was looked into.
@@ -273,42 +610,57 @@ struct Run<'c, T: LispContext> {
     outdated: bool,
 }
 
-impl<T: LispContext> Default for Kept<T> {
-    fn default() -> Self {
-        Self {
-            scopes: Vec::new(),
-            count: 0,
-            most: 64,
-        }
-    }
-}
-
 impl<T: LispContext> Kept<T> {
+    /// How many there ever were.
+    #[inline(always)]
+    fn count(&self) -> usize {
+        self.0.as_ref().map_or(0, |kept| kept.count)
+    }
+
+    fn scopes(&self) -> &[(usize, Weak<Env<T>>)] {
+        self.0.as_ref().map_or(&[], |kept| &kept.scopes)
+    }
+
     fn push(&mut self, scope: &Arc<Env<T>>) {
-        if self.scopes.len() >= self.most {
-            self.scopes.retain(|(_, scope)| scope.strong_count() > 0);
-            self.most = 64.max(2 * self.scopes.len());
+        let kept = self.0.get_or_insert_with(|| {
+            Box::new(KeptScopes {
+                scopes: Vec::new(),
+                count: 0,
+                most: 64,
+            })
+        });
+        if kept.scopes.len() >= kept.most {
+            kept.scopes.retain(|(_, scope)| scope.strong_count() > 0);
+            kept.most = 64.max(2 * kept.scopes.len());
         }
-        self.scopes.push((self.count, Arc::downgrade(scope)));
-        self.count += 1;
+        kept.scopes.push((kept.count, Arc::downgrade(scope)));
+        kept.count += 1;
     }
 }
 
 impl<'c, T: LispContext> Run<'c, T> {
-    fn new(ctx: &'c T, code: &'c Code<T>, slots: Slots<T>, scope: Arc<Env<T>>) -> Self {
+    fn new(
+        ctx: &'c T,
+        code: &'c Code<T>,
+        slots: Slots<T>,
+        scope: &'c Arc<Env<T>>,
+        spare: &'c mut Spare<T>,
+    ) -> Self {
         Self {
             ctx,
             code,
+            lambda: None,
             slots,
-            scope,
+            scope: Cow::Borrowed(scope),
             added: 0,
             inner: Inner {
                 added: 0,
                 kept: 0,
                 given: false,
             },
-            kept: Kept::default(),
+            kept: Kept(None),
             frame: None,
+            spare,
             owed: 0,
             epoch: code.epoch.load(Ordering::Acquire),
             outdated: false,
@@ -319,6 +671,7 @@ impl<'c, T: LispContext> Run<'c, T> {
 
     /// What cannot be paid stays owed. So a loop whose body handles its own
     /// failures, this one among them, ends all the same.
+    #[inline(never)]
     fn pay(&mut self) -> Result<(), Failure<T>> {
         if self.owed > 0 {
             if let Err(error) = self.ctx.consume_fuel(self.owed) {
@@ -351,7 +704,7 @@ impl<'c, T: LispContext> Run<'c, T> {
     /// [`Self::take_back`], once the borrower has returned.
     fn lend(&mut self, at: Position) -> Arc<Env<T>> {
         if self.inner.given {
-            return self.scope.clone();
+            return Arc::clone(&self.scope);
         }
         let env = self.frame.get_or_insert_with(|| {
             Env::with_frame(&self.scope, Frame::new(self.code.locals.clone()))
@@ -393,9 +746,9 @@ impl<'c, T: LispContext> Run<'c, T> {
     #[cold]
     fn add_to_scope(&mut self, lent: &Env<T>) {
         if self.added == self.inner.added {
-            self.scope = Env::new_child(&self.scope);
+            self.scope = Cow::Owned(Env::new_child(&self.scope));
             self.added += 1;
-            for (number, kept) in &self.kept.scopes {
+            for (number, kept) in self.kept.scopes() {
                 if *number >= self.inner.kept
                     && let Some(kept) = kept.upgrade()
                 {
@@ -411,7 +764,7 @@ impl<'c, T: LispContext> Run<'c, T> {
     fn enter_scope(&mut self) -> Inner {
         let inner = Inner {
             added: self.added,
-            kept: self.kept.count,
+            kept: self.kept.count(),
             given: false,
         };
         std::mem::replace(&mut self.inner, inner)
@@ -422,7 +775,7 @@ impl<'c, T: LispContext> Run<'c, T> {
     fn leave_scope(&mut self, outer: Inner) {
         while self.added > self.inner.added {
             let around = self.scope.parent().expect("it was added to one").clone();
-            self.scope = around;
+            self.scope = Cow::Owned(around);
             self.added -= 1;
         }
         self.inner = outer;
@@ -458,7 +811,7 @@ impl<'c, T: LispContext> Run<'c, T> {
     }
 
     /// Evaluate all of NODES but the last, and return that.
-    #[inline]
+    #[inline(always)]
     fn leading<'n>(&mut self, nodes: &'n [Node<T>]) -> Result<Option<&'n Node<T>>, Failure<T>> {
         let Some((last, leading)) = nodes.split_last() else {
             return Ok(None);
@@ -510,8 +863,7 @@ impl<'c, T: LispContext> Run<'c, T> {
             }
             Node::If(parts) => {
                 self.owed += 1;
-                let branch = self.branch(parts)?;
-                self.act_all(branch)
+                self.act_on_branch(parts)
             }
             Node::Progn(nodes) => {
                 self.owed += 1;
@@ -519,6 +871,12 @@ impl<'c, T: LispContext> Run<'c, T> {
             }
             _ => self.discard(node),
         }
+    }
+
+    #[inline(never)]
+    fn act_on_branch(&mut self, parts: &Branches<T>) -> Result<(), Failure<T>> {
+        let branch = self.branch(parts)?;
+        self.act_all(branch)
     }
 
     #[inline(never)]
@@ -531,6 +889,9 @@ impl<'c, T: LispContext> Run<'c, T> {
 
     #[inline(never)]
     fn set(&mut self, place: &Place, node: &Node<T>) -> Result<(), Failure<T>> {
+        if self.assign_number(place, node).is_some() {
+            return Ok(());
+        }
         let value = self.value(node)?;
         self.assign(place, value);
         Ok(())
@@ -556,16 +917,56 @@ impl<'c, T: LispContext> Run<'c, T> {
                 self.owed += 1;
                 self.test_all(nodes, false)
             }
-            Node::One(One::NotTest, parts) if !self.outdated => {
+            Node::One(One::NotTest, _, parts) if !self.outdated => {
                 self.owed += 1;
-                Ok(!self.test(&parts.0)?)
+                self.test_not(&parts.0)
             }
-            Node::Two(two, parts) if !self.outdated => {
+            Node::One(one, steps, parts) if !self.outdated => {
                 self.owed += 1;
-                self.test_two(*two, &parts.0, &parts.1, &parts.2)
+                match steps {
+                    0 => self.test_one_in_turn(*one, parts),
+                    _ => self.test_one(*one, *steps, parts),
+                }
+            }
+            Node::Two(two, steps, parts) if !self.outdated => {
+                self.owed += 1;
+                match two {
+                    _ if *steps == 0 => self.test_two_in_turn(*two, parts),
+                    Two::Compare(order) => self.test_order(*order, *steps, parts),
+                    _ => self.test_two(*two, *steps, parts),
+                }
             }
             _ => self.test_value(node),
         }
+    }
+
+    #[inline(never)]
+    fn test_not(&mut self, node: &Node<T>) -> Result<bool, Failure<T>> {
+        Ok(!self.test(node)?)
+    }
+
+    #[inline(never)]
+    fn test_one(
+        &mut self,
+        one: One,
+        mut steps: u32,
+        parts: &Operand<T>,
+    ) -> Result<bool, Failure<T>> {
+        if let Some(value) = look(&self.slots, &parts.0, &mut steps)
+            && let Some(truth) = easy_test(one, value)
+        {
+            self.owed += steps;
+            return Ok(truth);
+        }
+        self.test_one_in_turn(one, parts)
+    }
+
+    /// The same when the operand has to be evaluated. It is another function to
+    /// leave no more on the stack than that takes, and so are those like it.
+    #[inline(never)]
+    fn test_one_in_turn(&mut self, one: One, parts: &Operand<T>) -> Result<bool, Failure<T>> {
+        let operand = self.value(&parts.0)?;
+        self.truth_of_one(one, operand, &parts.1)
     }
 
     /// Whether all of NODES are non-nil, or ALL is false and one of them is.
@@ -579,20 +980,74 @@ impl<'c, T: LispContext> Run<'c, T> {
         Ok(all)
     }
 
+    /// The same for a comparison of numbers.
+    #[inline(never)]
+    fn test_order(
+        &mut self,
+        order: Order,
+        mut steps: u32,
+        parts: &Operands<T>,
+    ) -> Result<bool, Failure<T>> {
+        match self.numbers(parts, &mut steps) {
+            Some((x, y)) => {
+                self.owed += steps;
+                Ok(order.holds(x, y))
+            }
+            None => self.test_two_in_turn(Two::Compare(order), parts),
+        }
+    }
+
     #[inline(never)]
     fn test_two(
         &mut self,
         two: Two,
-        a: &Node<T>,
-        b: &Node<T>,
-        call: &Call<T>,
+        mut steps: u32,
+        parts: &Operands<T>,
     ) -> Result<bool, Failure<T>> {
-        let a = self.value(a)?;
-        let b = self.value(b)?;
-        if let Some(truth) = self.comparison(two, &a, &b) {
+        let truth = match two {
+            Two::SameText => return self.same_text(steps, parts),
+            Two::Aref => item(&self.slots, &self.scope, parts, &mut steps).map(LispExp::is_truthy),
+            _ => self
+                .views(parts, &mut steps)
+                .and_then(|(a, b)| comparison(two, a, b, &mut steps)),
+        };
+        if let Some(truth) = truth {
+            self.owed += steps;
             return Ok(truth);
         }
-        self.two(two, a, b, call).map(|value| value.is_truthy())
+        self.test_two_in_turn(two, parts)
+    }
+
+    /// Whether the two of PARTS are one text.
+    #[inline(never)]
+    fn same_text(&mut self, mut steps: u32, parts: &Operands<T>) -> Result<bool, Failure<T>> {
+        let texts = match self.views(parts, &mut steps) {
+            Some((LispExp::String(a), LispExp::String(b))) => Some((a == b, a.len() + b.len())),
+            _ => None,
+        };
+        let Some((same, bytes)) = texts else {
+            return self.test_two_in_turn(Two::SameText, parts);
+        };
+        self.owed += steps;
+        self.pay_for_text(bytes, &parts.2)?;
+        Ok(same)
+    }
+
+    /// Pay for BYTES as the primitive of CALL does, all of them or nothing: what
+    /// handles the failure has the fuel that is left.
+    fn pay_for_text(&mut self, bytes: usize, call: &Call<T>) -> Result<(), Failure<T>> {
+        self.pay_sometimes()?;
+        crate::base::charge(self.ctx, bytes).map_err(|error| {
+            self.ctx.push_call_frame(&call.name);
+            boxed(error)
+        })
+    }
+
+    #[inline(never)]
+    fn test_two_in_turn(&mut self, two: Two, parts: &Operands<T>) -> Result<bool, Failure<T>> {
+        let a = self.value(&parts.0)?;
+        let b = self.value(&parts.1)?;
+        self.truth_of_two(two, a, b, &parts.2)
     }
 
     #[inline(never)]
@@ -642,7 +1097,7 @@ impl<'c, T: LispContext> Run<'c, T> {
                 self.enter_scope();
                 self.end_with_all(body)
             }
-            Node::LetSeq(bindings, seen, body) => {
+            Node::LetSeq(seen, bindings, body) => {
                 self.owed += 1;
                 self.enter_scope();
                 self.bind_in_turn(bindings, *seen)?;
@@ -715,7 +1170,14 @@ impl<'c, T: LispContext> Run<'c, T> {
         }
         let args = self.values(call)?;
         let callee = match &call.target {
-            Target::Closure(callee) if !self.outdated => callee.upgrade().map(LispExp::Lambda),
+            Target::Closure(callee) if !self.outdated => {
+                if self.lambda.is_some_and(|lambda| is_that(callee, lambda)) {
+                    self.pay()?;
+                    self.ctx.push_call_frame(&call.name);
+                    return Ok(End::Again(args));
+                }
+                callee.upgrade().map(LispExp::Lambda)
+            }
             _ => None,
         };
         let callee = match callee {
@@ -735,6 +1197,8 @@ impl<'c, T: LispContext> Run<'c, T> {
         }
     }
 
+    /// The value of NODE. This only chooses, as those above, and whatever it
+    /// calls takes its place on the stack: so it takes none.
     fn value(&mut self, node: &Node<T>) -> Answer<T> {
         self.owed += 1;
         match node {
@@ -746,61 +1210,68 @@ impl<'c, T: LispContext> Run<'c, T> {
             Node::Macro(parts) => self.value_of_form(&parts.1),
             Node::Set(set) => self.value_of_set(&set.0, &set.1),
             Node::SetAll(sets) => self.value_of_sets(sets),
-            Node::Store(parts) => self.store(&parts.0, &parts.1, &parts.2),
-            Node::If(parts) => {
-                let branch = self.branch(parts)?;
-                self.all(branch)
-            }
+            Node::Store(parts) => self.store(parts),
+            Node::If(parts) => self.value_of_branch(parts),
             Node::Cond(_) => self.value_of_cond(node),
-            Node::And(nodes) => {
-                let (last, tests) = nodes.split_last().expect("there is one at least");
-                if !self.test_all(tests, true)? {
-                    return Ok(LispExp::nil());
-                }
-                self.value(last)
-            }
+            Node::And(nodes) => self.last(nodes),
             Node::Or(nodes) => self.first(nodes),
             Node::Progn(nodes) => self.all(nodes),
             Node::Prog(kept, nodes) => self.value_among(*kept, nodes),
             Node::Let(bindings, body) => self.value_of_let(bindings, body),
-            Node::LetSeq(bindings, seen, body) => self.value_of_let_seq(bindings, *seen, body),
-            Node::While(parts) => self.value_of_while(parts, None),
+            Node::LetSeq(..) => self.value_of_let_seq(node),
+            Node::While(parts) => self.value_of_while(parts),
             Node::Dolist(parts) => self.dolist(parts),
             Node::Dotimes(parts) => self.dotimes(parts),
             Node::Vector(nodes) => self.vector(nodes),
             Node::Closure(template) => self.make_closure(template),
             Node::UnwindProtect(parts) => self.unwind_protect(&parts.0, &parts.1),
             Node::Catch(parts) => self.catch(&parts.0, &parts.1),
-            Node::ConditionCase(slot, body, handlers) => {
-                self.value_of_condition_case(*slot, body, handlers)
+            Node::ConditionCase(..) => self.value_of_condition_case(node),
+            Node::One(one, 0, parts) if !self.outdated => self.one_in_turn(*one, parts),
+            Node::One(one, steps, parts) if !self.outdated => {
+                self.value_of_one(*one, *steps, parts)
             }
-            Node::One(one, parts) if !self.outdated => self.value_of_one(*one, &parts.0, &parts.1),
-            Node::Two(two, parts) if !self.outdated => {
-                self.value_of_two(*two, &parts.0, &parts.1, &parts.2)
-            }
+            Node::Two(two, 0, parts) if !self.outdated => self.two_in_turn(*two, parts),
+            Node::Two(two, steps, parts) if !self.outdated => match two.is_arithmetic() {
+                true => self.value_of_numbers(*two, *steps, parts),
+                false => self.value_of_two(*two, *steps, parts),
+            },
             Node::Call(call) if !self.outdated => self.call(call),
-            Node::One(_, parts) => self.value_of_form(&parts.1.form),
-            Node::Two(_, parts) => self.value_of_form(&parts.2.form),
+            Node::One(_, _, parts) => self.value_of_form(&parts.1.form),
+            Node::Two(_, _, parts) => self.value_of_form(&parts.2.form),
             Node::Call(call) => self.value_of_form(&call.form),
-            Node::Form(form) => {
-                self.note_expansion(form);
-                self.value_of_form(form)
-            }
+            Node::Form(form) => self.value_of_a_form(form),
         }
     }
 
     /// The branch of an `if` to take.
     #[inline]
-    fn branch<'n>(
-        &mut self,
-        parts: &'n (Node<T>, Vec<Node<T>>, Vec<Node<T>>),
-    ) -> Result<&'n [Node<T>], Failure<T>> {
+    fn branch<'n>(&mut self, parts: &'n Branches<T>) -> Result<&'n [Node<T>], Failure<T>> {
         let (test, then, other) = parts;
         Ok(if self.test(test)? { then } else { other })
     }
 
     #[inline(never)]
+    fn value_of_branch(&mut self, parts: &Branches<T>) -> Answer<T> {
+        let branch = self.branch(parts)?;
+        self.all(branch)
+    }
+
+    /// The last of NODES if all are non-nil, or nil.
+    #[inline(never)]
+    fn last(&mut self, nodes: &[Node<T>]) -> Answer<T> {
+        let (last, tests) = nodes.split_last().expect("there is one at least");
+        if !self.test_all(tests, true)? {
+            return Ok(LispExp::nil());
+        }
+        self.value(last)
+    }
+
+    #[inline(never)]
     fn value_of_set(&mut self, place: &Place, node: &Node<T>) -> Answer<T> {
+        if let Some(number) = self.assign_number(place, node) {
+            return Ok(LispExp::number(number));
+        }
         let value = self.value(node)?;
         self.assign(place, value.clone());
         Ok(value)
@@ -816,16 +1287,79 @@ impl<'c, T: LispContext> Run<'c, T> {
     }
 
     #[inline(never)]
-    fn value_of_one(&mut self, one: One, operand: &Node<T>, call: &Call<T>) -> Answer<T> {
-        let operand = self.value(operand)?;
-        self.one(one, operand, call)
+    fn value_of_one(&mut self, one: One, mut steps: u32, parts: &Operand<T>) -> Answer<T> {
+        let answer = if one.is_arithmetic() {
+            number(&self.slots, &self.scope, &parts.0, &mut steps)
+                .map(|n| LispExp::number(one.apply(n)))
+        } else {
+            look(&self.slots, &parts.0, &mut steps).and_then(|value| easy_one(one, value))
+        };
+        if let Some(answer) = answer {
+            self.owed += steps;
+            return Ok(answer);
+        }
+        self.one_in_turn(one, parts)
     }
 
     #[inline(never)]
-    fn value_of_two(&mut self, two: Two, a: &Node<T>, b: &Node<T>, call: &Call<T>) -> Answer<T> {
-        let a = self.value(a)?;
-        let b = self.value(b)?;
-        self.two(two, a, b, call)
+    fn one_in_turn(&mut self, one: One, parts: &Operand<T>) -> Answer<T> {
+        let operand = self.value(&parts.0)?;
+        self.one(one, operand, &parts.1)
+    }
+
+    /// The value of an operation that makes a number of two.
+    #[inline(never)]
+    fn value_of_numbers(&mut self, two: Two, mut steps: u32, parts: &Operands<T>) -> Answer<T> {
+        if let Some((x, y)) = self.numbers(parts, &mut steps)
+            && let Some(number) = arithmetic(two, x, y)
+        {
+            self.owed += steps;
+            return Ok(LispExp::number(number));
+        }
+        self.two_in_turn(two, parts)
+    }
+
+    #[inline(never)]
+    fn value_of_two(&mut self, two: Two, mut steps: u32, parts: &Operands<T>) -> Answer<T> {
+        let answer = match two {
+            Two::SameText => return self.same_text(steps, parts).map(LispExp::boolean),
+            Two::Aref => item(&self.slots, &self.scope, parts, &mut steps).cloned(),
+            _ => self
+                .views(parts, &mut steps)
+                .and_then(|(a, b)| easy_two(two, a, b, &mut steps)),
+        };
+        if let Some(answer) = answer {
+            self.owed += steps;
+            return Ok(answer);
+        }
+        self.two_in_turn(two, parts)
+    }
+
+    /// The operands of an operation on numbers, if they are computed.
+    #[inline(always)]
+    fn numbers(&self, parts: &Operands<T>, cells: &mut u32) -> Option<(f64, f64)> {
+        let x = number(&self.slots, &self.scope, &parts.0, cells)?;
+        let y = number(&self.slots, &self.scope, &parts.1, cells)?;
+        Some((x, y))
+    }
+
+    /// Those of another, if they are in view.
+    #[inline(always)]
+    fn views<'r>(
+        &'r self,
+        parts: &'r Operands<T>,
+        cells: &mut u32,
+    ) -> Option<(&'r LispExp<T>, &'r LispExp<T>)> {
+        let a = look(&self.slots, &parts.0, cells)?;
+        let b = look(&self.slots, &parts.1, cells)?;
+        Some((a, b))
+    }
+
+    #[inline(never)]
+    fn two_in_turn(&mut self, two: Two, parts: &Operands<T>) -> Answer<T> {
+        let a = self.value(&parts.0)?;
+        let b = self.value(&parts.1)?;
+        self.two(two, a, b, &parts.2)
     }
 
     #[inline(never)]
@@ -872,14 +1406,12 @@ impl<'c, T: LispContext> Run<'c, T> {
     }
 
     #[inline(never)]
-    fn value_of_let_seq(
-        &mut self,
-        bindings: &[Binding<T>],
-        seen: bool,
-        body: &[Node<T>],
-    ) -> Answer<T> {
+    fn value_of_let_seq(&mut self, node: &Node<T>) -> Answer<T> {
+        let Node::LetSeq(seen, bindings, body) = node else {
+            unreachable!("it is a `let*`");
+        };
         let outer = self.enter_scope();
-        let result = match self.bind_in_turn(bindings, seen) {
+        let result = match self.bind_in_turn(bindings, *seen) {
             Ok(()) => self.all(body),
             Err(error) => Err(error),
         };
@@ -887,10 +1419,15 @@ impl<'c, T: LispContext> Run<'c, T> {
         result
     }
 
+    #[inline(never)]
+    fn value_of_while(&mut self, parts: &While<T>) -> Answer<T> {
+        self.turns_of_while(parts, None)
+    }
+
     /// The turns of a `while` from here on. UNDER_WAY is the value of the last
     /// one, if the test for the next has been passed.
     #[inline(never)]
-    fn value_of_while(&mut self, parts: &While<T>, under_way: Option<LispExp<T>>) -> Answer<T> {
+    fn turns_of_while(&mut self, parts: &While<T>, under_way: Option<LispExp<T>>) -> Answer<T> {
         let body = parts.body.split_last();
         let mut late = 0;
         let mut tested = under_way.is_some();
@@ -898,7 +1435,7 @@ impl<'c, T: LispContext> Run<'c, T> {
         while tested || self.test(&parts.test)? {
             if self.is_late(&parts.spot, &mut late) {
                 return self.go_on(&parts.spot, |run, node| match node {
-                    Node::While(parts) => run.value_of_while(parts, Some(value)),
+                    Node::While(parts) => run.turns_of_while(parts, Some(value)),
                     _ => unreachable!("it is the same loop"),
                 });
             }
@@ -906,7 +1443,14 @@ impl<'c, T: LispContext> Run<'c, T> {
             self.pay_sometimes()?;
             if let Some((last, leading)) = body {
                 self.act_all(leading)?;
-                value = self.value(last)?;
+                let new = match last {
+                    Node::Set(set) => {
+                        self.owed += 1;
+                        self.value_of_set(&set.0, &set.1)
+                    }
+                    _ => self.value(last),
+                };
+                release(std::mem::replace(&mut value, new?));
             }
         }
         Ok(value)
@@ -940,12 +1484,11 @@ impl<'c, T: LispContext> Run<'c, T> {
     }
 
     #[inline(never)]
-    fn value_of_condition_case(
-        &mut self,
-        slot: Option<usize>,
-        body: &Node<T>,
-        handlers: &[Handler<T>],
-    ) -> Answer<T> {
+    fn value_of_condition_case(&mut self, node: &Node<T>) -> Answer<T> {
+        let Node::ConditionCase(slot, body, handlers) = node else {
+            unreachable!("it is a `condition-case`");
+        };
+        let slot = *slot;
         self.owed -= 1;
         let body = match self.handler(slot, body, handlers)? {
             ControlFlow::Break(value) => return Ok(value),
@@ -969,6 +1512,24 @@ impl<'c, T: LispContext> Run<'c, T> {
             .ok_or_else(|| boxed(EvalError::UnboundVariable(name.to_string())))
     }
 
+    /// Assign a variable of the closure the number that NODE makes of others, if
+    /// that is what it does.
+    #[inline(always)]
+    fn assign_number(&mut self, place: &Place, node: &Node<T>) -> Option<f64> {
+        let (Place::Slot(slot), false) = (place, self.outdated) else {
+            return None;
+        };
+        let mut steps = match node {
+            Node::One(one, steps, _) if one.is_arithmetic() && *steps > 0 => steps + 1,
+            Node::Two(two, steps, _) if two.is_arithmetic() && *steps > 0 => steps + 1,
+            _ => return None,
+        };
+        let number = number_inside(&self.slots, &self.scope, node, &mut steps)?;
+        self.owed += steps;
+        self.slots.set(*slot, LispExp::number(number));
+        Some(number)
+    }
+
     fn assign(&mut self, place: &Place, value: LispExp<T>) {
         match place {
             Place::Slot(slot) => self.slots.set(*slot, value),
@@ -981,7 +1542,8 @@ impl<'c, T: LispContext> Run<'c, T> {
     }
 
     #[inline(never)]
-    fn store(&mut self, place: &Place, path: &[Node<T>], value: &Node<T>) -> Answer<T> {
+    fn store(&mut self, parts: &(Place, Vec<Node<T>>, Node<T>)) -> Answer<T> {
+        let (place, path, value) = parts;
         let mut indices = Vec::with_capacity(path.len());
         for index in path {
             indices.push(self.value(index)?);
@@ -1083,19 +1645,22 @@ impl<'c, T: LispContext> Run<'c, T> {
     /// run with that code and all that this one has.
     #[inline(never)]
     fn go_on<R>(&mut self, spot: &Spot<T>, rest: impl FnOnce(&mut Run<'_, T>, &Node<T>) -> R) -> R {
-        let code = compile_again(spot, &self.code.locals, &self.scope, epoch(), self.ctx);
+        let scope = Arc::clone(&self.scope);
+        let code = compile_again(spot, &self.code.locals, &scope, epoch(), self.ctx);
         let mut slots = std::mem::replace(&mut self.slots, Slots::none());
         slots.make_room(code.slots);
         let mut run = Run {
             added: self.added,
             inner: self.inner,
-            kept: std::mem::take(&mut self.kept),
+            kept: Kept(self.kept.0.take()),
             owed: self.owed,
-            ..Run::new(self.ctx, &code, slots, self.scope.clone())
+            ..Run::new(self.ctx, &code, slots, &scope, self.spare)
         };
         let result = rest(&mut run, &code.body[0]);
         self.slots = run.slots;
-        self.scope = run.scope;
+        if let Cow::Owned(scope) = run.scope {
+            self.scope = Cow::Owned(scope);
+        }
         self.added = run.added;
         self.kept = run.kept;
         self.owed = run.owed;
@@ -1113,7 +1678,16 @@ impl<'c, T: LispContext> Run<'c, T> {
             }));
         }
         self.slots.bind(parts.slot, LispExp::nil());
-        self.each(parts, list.iter())
+        // The list lasts as long as the loop, so its cells can be borrowed.
+        let mut tail = &list;
+        let items = std::iter::from_fn(|| match tail {
+            LispExp::Cons(cell) => {
+                tail = &cell.cdr;
+                Some(cell.car.clone())
+            }
+            _ => None,
+        });
+        self.each(parts, items)
     }
 
     #[inline(never)]
@@ -1272,6 +1846,13 @@ impl<'c, T: LispContext> Run<'c, T> {
         result.map_err(boxed)
     }
 
+    /// The same for a form that has no other node.
+    #[inline(never)]
+    fn value_of_a_form(&mut self, form: &Form<T>) -> Answer<T> {
+        self.note_expansion(form);
+        self.value_of_form(form)
+    }
+
     /// After this, a macro will have an expansion for the next version.
     fn note_expansion(&self, form: &Form<T>) {
         if form.expands {
@@ -1281,7 +1862,8 @@ impl<'c, T: LispContext> Run<'c, T> {
 
     fn values(&mut self, call: &Call<T>) -> Result<Vec<LispExp<T>>, Failure<T>> {
         let room = call.room.load(Ordering::Relaxed);
-        let mut args = Vec::with_capacity(call.args.len().max(room));
+        let mut args = self.spare.take();
+        args.reserve(call.args.len().max(room));
         for arg in &call.args {
             args.push(self.value(arg)?);
         }
@@ -1293,11 +1875,16 @@ impl<'c, T: LispContext> Run<'c, T> {
         match (&call.target, &call.args[..]) {
             // The operands of a primitive are only borrowed: a few of them
             // need no vector.
-            (Target::Plain(_) | Target::Primitive(_), []) => self.primitive(call, &[]),
+            (Target::Plain(_) | Target::Primitive(_), []) => self.call_with_none(call),
             (Target::Plain(_) | Target::Primitive(_), [a]) => self.call_with_one(call, a),
             (Target::Plain(_) | Target::Primitive(_), [a, b]) => self.call_with_two(call, a, b),
             _ => self.call_with_all(call),
         }
+    }
+
+    #[inline(never)]
+    fn call_with_none(&mut self, call: &Call<T>) -> Answer<T> {
+        self.primitive(call, &[])
     }
 
     #[inline(never)]
@@ -1321,26 +1908,33 @@ impl<'c, T: LispContext> Run<'c, T> {
     #[inline(never)]
     fn call_with_all(&mut self, call: &Call<T>) -> Answer<T> {
         let args = self.values(call)?;
-        let closure = match &call.target {
-            Target::Closure(callee) if !self.outdated => callee.upgrade(),
-            _ => None,
-        };
-        let result = match closure {
-            Some(callee) => self.closure(call, &callee, args),
-            None => self.call_with_values(call, args),
+        let result = match &call.target {
+            Target::Closure(callee) if !self.outdated => match self.lambda {
+                Some(lambda) if is_that(callee, lambda) => self.closure(call, lambda, args),
+                // It has no owner here once it has returned: if something
+                // redefines it, it is gone at once, with what it alone kept.
+                _ => match callee.upgrade() {
+                    Some(callee) => self.closure(call, &callee, args),
+                    None => self.call_again(call, args),
+                },
+            },
+            _ => self.call_with_values(call, args),
         };
         self.look_for_slots();
         result
     }
 
     #[inline(never)]
-    fn call_with_values(&mut self, call: &Call<T>, args: Vec<LispExp<T>>) -> Answer<T> {
-        match &call.target {
-            _ if self.outdated => self.call_again(call, args),
+    fn call_with_values(&mut self, call: &Call<T>, mut args: Vec<LispExp<T>>) -> Answer<T> {
+        let result = match &call.target {
+            _ if self.outdated => return self.call_again(call, args),
             Target::Plain(_) | Target::Primitive(_) => self.primitive(call, &args),
             Target::Native(native) => self.native(call, &native.callback, &args),
-            Target::Closure(_) | Target::Unknown => self.call_again(call, args),
-        }
+            Target::Closure(_) | Target::Unknown => return self.call_again(call, args),
+        };
+        args.clear();
+        self.spare.give(args);
+        result
     }
 
     /// Call what the name of CALL means now: a redefinition came in the way of
@@ -1381,11 +1975,14 @@ impl<'c, T: LispContext> Run<'c, T> {
         let step = match ready(callee, ctx) {
             Some(code) => {
                 call.expect_slots(code);
-                enter(callee, code, true, args, ctx)
+                enter_with(callee, code, true, args, self.spare, ctx)
             }
-            None => call_interpreted(callee, &args, ctx, false).map_err(boxed),
+            None => interpret(callee, &args, ctx),
         };
-        let result = finish(step, ctx);
+        let result = match step {
+            Ok(EvalStep::Done(value)) => Ok(value),
+            step => finish(step, ctx),
+        };
         self.look_at_definitions();
         result
     }
@@ -1407,7 +2004,7 @@ impl<'c, T: LispContext> Run<'c, T> {
         pointer: LispPrimitive<T>,
     ) -> Answer<T> {
         self.pay_sometimes()?;
-        let result = pointer(args, self.scope.clone(), self.ctx);
+        let result = pointer(args, Arc::clone(&self.scope), self.ctx);
         if result.is_err() {
             self.ctx.push_call_frame(&call.name);
         }
@@ -1450,99 +2047,84 @@ impl<'c, T: LispContext> Run<'c, T> {
 
     // ------------------------------------------------------------ operations
 
-    #[inline]
+    /// What ONE comes to on OPERAND.
+    #[inline(never)]
     fn one(&mut self, one: One, operand: LispExp<T>, call: &Call<T>) -> Answer<T> {
         if self.outdated {
             return self.call_again(call, vec![operand]);
         }
-        Ok(match (one, &operand) {
-            (One::Length, LispExp::Vector(items)) => {
-                self.owed = self
-                    .owed
-                    .saturating_add(u32::try_from(items.len()).unwrap_or(u32::MAX));
-                LispExp::number(items.len() as f64)
-            }
-            (One::Increment, LispExp::Number(n)) => LispExp::number(n + 1.0),
-            (One::Decrement, LispExp::Number(n)) => LispExp::number(n - 1.0),
-            (One::Not | One::NotTest, value) => LispExp::boolean(value.is_nil()),
-            (One::Car, LispExp::Cons(cell)) => cell.car.clone(),
-            (One::Cdr, LispExp::Cons(cell)) => cell.cdr.clone(),
-            (One::IsCons, value) => LispExp::boolean(matches!(value, LispExp::Cons(_))),
-            (One::IsString, value) => LispExp::boolean(matches!(value, LispExp::String(_))),
-            (One::IsNumber, value) => LispExp::boolean(matches!(value, LispExp::Number(_))),
-            (One::IsSymbol, value) => LispExp::boolean(matches!(value, LispExp::Symbol(_))),
-            (One::Floor, LispExp::Number(n)) => LispExp::number(n.floor() + 0.0),
-            _ => {
-                let Target::Plain(pointer) = call.target else {
-                    unreachable!("operations are plain primitives");
-                };
-                return self.plain(call, &[operand], pointer);
-            }
-        })
-    }
-
-    /// The answer of an operation that compares, if it is an easy one.
-    #[inline]
-    fn comparison(&mut self, two: Two, a: &LispExp<T>, b: &LispExp<T>) -> Option<bool> {
-        if self.outdated {
-            return None;
+        if let Some(answer) = easy_one(one, &operand) {
+            release(operand);
+            return Ok(answer);
         }
-        Some(match (two, a, b) {
-            (Two::Compare(order), LispExp::Number(a), LispExp::Number(b)) => match order {
-                Order::Equal => a == b,
-                Order::Less => a < b,
-                Order::Greater => a > b,
-                Order::LessOrEqual => a <= b,
-                Order::GreaterOrEqual => a >= b,
-            },
-            (Two::Same, a, b) => crate::base::is_eq(a, b),
-            // One unit for a pair of atoms, as `equal` charges.
-            (Two::Equal, LispExp::Symbol(a), LispExp::Symbol(b))
-            | (Two::Equal, LispExp::String(a), LispExp::String(b)) => {
-                self.owed += 1;
-                a == b
-            }
-            (Two::Equal, LispExp::Number(a), LispExp::Number(b)) => {
-                self.owed += 1;
-                a == b
-            }
-            _ => return None,
-        })
+        if let (One::Length, LispExp::Vector(items)) = (one, &operand) {
+            self.owed = self
+                .owed
+                .saturating_add(u32::try_from(items.len()).unwrap_or(u32::MAX));
+            return Ok(LispExp::number(items.len() as f64));
+        }
+        let Target::Plain(pointer) = call.target else {
+            unreachable!("operations are plain primitives");
+        };
+        self.plain(call, &[operand], pointer)
     }
 
-    #[inline]
+    /// Whether that is non-nil.
+    #[inline(never)]
+    fn truth_of_one(
+        &mut self,
+        one: One,
+        operand: LispExp<T>,
+        call: &Call<T>,
+    ) -> Result<bool, Failure<T>> {
+        if !self.outdated
+            && let Some(truth) = easy_test(one, &operand)
+        {
+            release(operand);
+            return Ok(truth);
+        }
+        self.one(one, operand, call).map(|value| value.is_truthy())
+    }
+
+    /// What TWO comes to on A and B.
+    #[inline(never)]
     fn two(&mut self, two: Two, a: LispExp<T>, b: LispExp<T>, call: &Call<T>) -> Answer<T> {
         if self.outdated {
             return self.call_again(call, vec![a, b]);
         }
-        if let (LispExp::Number(x), LispExp::Number(y)) = (&a, &b) {
-            let (x, y) = (*x, *y);
-            match two {
-                // From zero, as the primitive adds.
-                Two::Add => return Ok(LispExp::number(0.0 + x + y)),
-                Two::Subtract => return Ok(LispExp::number(x - y)),
-                Two::Multiply => return Ok(LispExp::number(x * y)),
-                Two::Divide if y != 0.0 => return Ok(LispExp::number(x / y)),
-                Two::Max => return Ok(LispExp::number(crate::base::larger(x, y))),
-                Two::Min => return Ok(LispExp::number(crate::base::smaller(x, y))),
-                _ => {}
-            }
+        if two == Two::Cons {
+            return Ok(LispExp::cons(a, b));
         }
-        if let Some(truth) = self.comparison(two, &a, &b) {
-            return Ok(LispExp::boolean(truth));
+        if let Some(answer) = easy_two(two, &a, &b, &mut self.owed) {
+            release(a);
+            release(b);
+            return Ok(answer);
         }
-        match (two, &a, &b) {
-            (Two::Cons, _, _) => return Ok(LispExp::cons(a, b)),
-            (Two::Aref, LispExp::Vector(items), LispExp::Number(n))
-                if *n >= 0.0 && n.fract() == 0.0 && *n < items.len() as f64 =>
-            {
-                return Ok(items[*n as usize].clone());
-            }
-            _ => {}
+        if let (Two::SameText, LispExp::String(a), LispExp::String(b)) = (two, &a, &b) {
+            self.pay_for_text(a.len() + b.len(), call)?;
+            return Ok(LispExp::boolean(a == b));
         }
         let Target::Plain(pointer) = call.target else {
             unreachable!("operations are plain primitives");
         };
         self.plain(call, &[a, b], pointer)
+    }
+
+    #[inline(never)]
+    fn truth_of_two(
+        &mut self,
+        two: Two,
+        a: LispExp<T>,
+        b: LispExp<T>,
+        call: &Call<T>,
+    ) -> Result<bool, Failure<T>> {
+        if !self.outdated
+            && let Some(truth) = comparison(two, &a, &b, &mut self.owed)
+        {
+            release(a);
+            release(b);
+            return Ok(truth);
+        }
+        self.two(two, a, b, call).map(|value| value.is_truthy())
     }
 }

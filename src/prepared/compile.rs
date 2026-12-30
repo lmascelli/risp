@@ -62,6 +62,48 @@ pub(super) enum Order {
     GreaterOrEqual,
 }
 
+impl One {
+    /// Whether it makes a number of a number.
+    #[inline(always)]
+    pub(super) fn is_arithmetic(self) -> bool {
+        matches!(self, Self::Increment | Self::Decrement | Self::Floor)
+    }
+
+    /// That number.
+    #[inline(always)]
+    pub(super) fn apply(self, n: f64) -> f64 {
+        match self {
+            Self::Increment => n + 1.0,
+            Self::Decrement => n - 1.0,
+            _ => n.floor() + 0.0,
+        }
+    }
+}
+
+impl Two {
+    /// Whether it makes a number of two numbers.
+    #[inline(always)]
+    pub(super) fn is_arithmetic(self) -> bool {
+        matches!(
+            self,
+            Self::Add | Self::Subtract | Self::Multiply | Self::Divide | Self::Max | Self::Min
+        )
+    }
+}
+
+impl Order {
+    #[inline(always)]
+    pub(super) fn holds(self, a: f64, b: f64) -> bool {
+        match self {
+            Self::Equal => a == b,
+            Self::Less => a < b,
+            Self::Greater => a > b,
+            Self::LessOrEqual => a <= b,
+            Self::GreaterOrEqual => a >= b,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Known {
     One(One),
@@ -279,6 +321,10 @@ type Body<T> = Vec<Node<T>>;
 
 /// What a run evaluates. Each node is one step of the interpreter, and costs
 /// one unit of fuel, but `Form`, which pays for itself.
+///
+/// With a tag of its own, and not one to be worked out from a field, as every
+/// step starts by reading it.
+#[repr(u8)]
 pub(super) enum Node<T: LispContext> {
     Constant(LispExp<T>),
     Local(usize),
@@ -303,7 +349,7 @@ pub(super) enum Node<T: LispContext> {
     Let(Vec<Binding<T>>, Body<T>),
     /// `let*`. The flag says that a value may be a closure, or be given the
     /// scope, and so see the variables that are bound after it.
-    LetSeq(Vec<Binding<T>>, bool, Body<T>),
+    LetSeq(bool, Vec<Binding<T>>, Body<T>),
     Dolist(Box<Loop<T>>),
     Dotimes(Box<Loop<T>>),
     Vector(Body<T>),
@@ -311,8 +357,12 @@ pub(super) enum Node<T: LispContext> {
     UnwindProtect(Box<(Node<T>, Body<T>)>),
     Catch(Box<(Node<T>, Body<T>)>),
     ConditionCase(Option<usize>, Box<Node<T>>, Vec<Handler<T>>),
-    One(One, Box<(Node<T>, Call<T>)>),
-    Two(Two, Box<(Node<T>, Node<T>, Call<T>)>),
+    /// An operation. The number is that of the steps of its operands, if it is
+    /// done on a view of them and nothing has to run for that, as
+    /// [`Node::in_view`] and [`Node::computed`] tell. Otherwise it is zero, and
+    /// they are evaluated in turn.
+    One(One, u32, Box<(Node<T>, Call<T>)>),
+    Two(Two, u32, Box<(Node<T>, Node<T>, Call<T>)>),
     Call(Box<Call<T>>),
     Form(Box<Form<T>>),
 }
@@ -322,8 +372,8 @@ impl<T: LispContext> Node<T> {
     fn runs_no_lisp(&self) -> bool {
         match self {
             Self::Constant(_) | Self::Local(_) | Self::Variable(_) => true,
-            Self::One(_, parts) => parts.0.runs_no_lisp(),
-            Self::Two(_, parts) => parts.0.runs_no_lisp() && parts.1.runs_no_lisp(),
+            Self::One(_, _, parts) => parts.0.runs_no_lisp(),
+            Self::Two(_, _, parts) => parts.0.runs_no_lisp() && parts.1.runs_no_lisp(),
             Self::And(nodes) | Self::Or(nodes) => nodes.iter().all(Self::runs_no_lisp),
             Self::Call(call) => {
                 matches!(call.target, Target::Plain(_)) && call.args.iter().all(Self::runs_no_lisp)
@@ -331,6 +381,40 @@ impl<T: LispContext> Node<T> {
             _ => false,
         }
     }
+
+    /// How many steps it is, if its value is where a run can look at it: in the
+    /// code, in one of its variables, or in a list that is there.
+    fn in_view(&self) -> Option<u32> {
+        match self {
+            Self::Constant(_) | Self::Local(_) => Some(1),
+            Self::One(One::Car | One::Cdr, steps, _) | Self::Two(Two::Nth, steps, _)
+                if *steps > 0 =>
+            {
+                Some(steps + 1)
+            }
+            _ => None,
+        }
+    }
+
+    /// The same if its value, when it is a number, comes of such values alone,
+    /// or of variables around the closure.
+    fn computed(&self) -> Option<u32> {
+        match self {
+            Self::Variable(_) => Some(1),
+            Self::One(one, steps, _) if one.is_arithmetic() && *steps > 0 => Some(steps + 1),
+            Self::Two(two, steps, _)
+                if (two.is_arithmetic() || *two == Two::Aref) && *steps > 0 =>
+            {
+                Some(steps + 1)
+            }
+            _ => self.in_view(),
+        }
+    }
+}
+
+/// The steps of both operands, if both are known.
+fn both(a: Option<u32>, b: Option<u32>) -> Option<u32> {
+    Some(a? + b?)
 }
 
 pub(super) struct While<T: LispContext> {
@@ -705,7 +789,7 @@ impl<'l, T: LispContext> Compiler<'l, T> {
                     made.push(Binding { slot, value });
                     self.scope.push((name, slot));
                 }
-                Node::LetSeq(made, self.lends > lends, self.nodes(body))
+                Node::LetSeq(self.lends > lends, made, self.nodes(body))
             }
             ("dolist" | "dotimes", [LispExp::Form(spec), body @ ..]) => {
                 let (name, over, result) = match &spec[..] {
@@ -870,11 +954,26 @@ impl<'l, T: LispContext> Compiler<'l, T> {
                     One::Not if arg.runs_no_lisp() => One::NotTest,
                     one => one,
                 };
-                Node::One(one, Box::new((arg, call(vec![]))))
+                let steps = match one {
+                    _ if one.is_arithmetic() => arg.computed(),
+                    // It is not in a view of its operand.
+                    One::Length => None,
+                    _ => arg.in_view(),
+                };
+                Node::One(one, steps.unwrap_or(0), Box::new((arg, call(vec![]))))
             }
             (Some(Known::Two(two)), 2) => {
-                let second = args.remove(1);
-                Node::Two(two, Box::new((args.remove(0), second, call(vec![]))))
+                let (second, first) = (args.remove(1), args.remove(0));
+                let steps = match two {
+                    // It needs its operands, and not a view of them.
+                    Two::Cons => None,
+                    Two::Aref => both(first.in_view(), second.computed()),
+                    Two::Compare(_) => both(first.computed(), second.computed()),
+                    _ if two.is_arithmetic() => both(first.computed(), second.computed()),
+                    _ => both(first.in_view(), second.in_view()),
+                };
+                let steps = steps.unwrap_or(0);
+                Node::Two(two, steps, Box::new((first, second, call(vec![]))))
             }
             _ => Node::Call(Box::new(call(args))),
         }

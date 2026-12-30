@@ -231,7 +231,14 @@ fn charged_equal<T: LispContext>(
     b: &LispExp<T>,
     ctx: &T,
 ) -> Result<bool, EvalError<T>> {
-    a.equal_visiting(b, || charge(ctx, 1))
+    match (a, b) {
+        // Most keys are atoms: there is nothing in them to be compared later.
+        (LispExp::Symbol(a), LispExp::Symbol(b)) | (LispExp::String(a), LispExp::String(b)) => {
+            ctx.consume_fuel(1)?;
+            Ok(a == b)
+        }
+        _ => a.equal_visiting(b, || charge(ctx, 1)),
+    }
 }
 
 /// Whether `items` holds an element `equal` to `item`, charging each
@@ -308,6 +315,50 @@ pub fn expect_list<T: LispContext>(
             got: other.clone(),
         }),
     }
+}
+
+/// Pay for a list or vector argument as [`expect_list_or_vector`] does, and
+/// return how many elements it has, and a way through them that copies none.
+///
+/// # Errors
+///
+/// As [`expect_list`].
+fn paid_elements<'s, T: LispContext>(
+    sequence: &'s LispExp<T>,
+    ctx: &T,
+) -> Result<(usize, impl Iterator<Item = &'s LispExp<T>>), EvalError<T>> {
+    let mut count = 0;
+    let mut tail = sequence;
+    while let LispExp::Cons(cell) = tail {
+        charge(ctx, 1)?;
+        count += 1;
+        tail = &cell.cdr;
+    }
+    let mut items: &[LispExp<T>] = &[];
+    match sequence {
+        LispExp::Cons(_) => {}
+        LispExp::Vector(vector) => {
+            charge(ctx, vector.len())?;
+            count = vector.len();
+            items = vector;
+        }
+        other if other.is_nil() => {}
+        other => {
+            return Err(EvalError::WrongArgumentType {
+                expected: "List".into(),
+                got: other.clone(),
+            });
+        }
+    }
+    let mut tail = sequence;
+    let cars = std::iter::from_fn(move || match tail {
+        LispExp::Cons(cell) => {
+            tail = &cell.cdr;
+            Some(&cell.car)
+        }
+        _ => None,
+    });
+    Ok((count, items.iter().chain(cars)))
 }
 
 /// Call `visit` with each element of a proper list or a vector, in order,

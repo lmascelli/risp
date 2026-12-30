@@ -96,6 +96,35 @@ mod tests {
         );
     }
 
+    #[test]
+    fn mapcar_and_mapc_go_through_the_sequence_they_were_given() {
+        // The function can change the variable, and what that has.
+        for sequence in ["(list 1 2 3)", "(vector 1 2 3)"] {
+            let source = format!(
+                "(let ((s {sequence}) (seen nil)) \
+                 (list (mapcar (lambda (x) (setq s nil) x) s) s \
+                       (mapc (lambda (x) (setq s 5 seen (cons x seen))) (setq s {sequence})) \
+                       s seen))"
+            );
+            let given = printed(sequence);
+            let expected = format!("((1 2 3) nil {given} 5 (3 2 1))");
+            assert_eq!(printed(&source), expected);
+        }
+        assert_eq!(
+            printed("(let ((v (vector 1 2 3))) (list (mapcar (lambda (x) (aset v 2 9) x) v) v))"),
+            "((1 2 3) [1 2 9])"
+        );
+        // A dotted tail is not an element.
+        assert_eq!(printed("(mapcar '1+ '(1 2 . 3))"), "(2 3)");
+        assert_eq!(printed("(mapc 'car '((1) . 2))"), "((1) . 2)");
+        for call in ["(mapcar '1+ 5)", "(mapc '1+ \"ab\")", "(mapcar '1+ 'a)"] {
+            assert!(
+                matches!(eval_err(call), EvalError::WrongArgumentType { .. }),
+                "{call}"
+            );
+        }
+    }
+
     // Maps
 
     #[test]

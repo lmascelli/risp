@@ -498,6 +498,74 @@ mod tests {
         }
     }
 
+    /// What a run knows without evaluating anything, it looks at where it is.
+    /// Each program is one where that could come to something else.
+    #[test]
+    fn operands_that_are_at_hand_are_the_same() {
+        // By every number that a list can be asked for, in each of the ways to
+        // a node.
+        for index in ["0", "1", "2", "3", "70", "-1", "-0.0", "1.5", "(/ 0.0 0.0)"] {
+            for list in ["'(1 nil 3)", "'(1 nil . 3)", "nil", "'(1 . 2)"] {
+                again(
+                    "(defun f (n l) (nth n l) (list (nth n l) (if (nth n l) 1 2) (cons n (nth n l))
+                       (car (list (nth n l))) (null (nth n l)) (let ((m (nth n l))) m)))",
+                    &format!("(f {index} {list})"),
+                );
+            }
+            // Something that is no list, or no number.
+            again(
+                "(defun f (n l) (list (nth n l)))",
+                &format!("(f {index} 5)"),
+            );
+            again(
+                "(defun f (n l) (if (nth l n) 1 2))",
+                &format!("(f {index} 'a)"),
+            );
+        }
+        for body in [
+            // Parts of parts, and what they are compared with.
+            "(list (car (cdr x)) (cdr (car x)) (car (nth 1 x)) (nth 1 (nth 1 x)))",
+            "(list (eq (car x) (nth 0 x)) (equal (nth 0 x) (car x)) (not (cdr (cdr (cdr x)))))",
+            "(if (car (car x)) (if (cdr (nth 1 x)) (if (car (nth 9 x)) 1 2) 3) 4)",
+            "(list (+ (car (car x)) (nth 1 (nth 1 x))) (< (car (car x)) (nth 0 (cdr (nth 0 x)))))",
+            // Numbers of numbers, and one of them that is none.
+            "(let ((a 7) (b 2)) (list (+ (* a b) (- a b)) (/ (1+ a) b) (max a (1- b)) (min a -0.0)))",
+            "(let ((a 7)) (list (floor (/ a 2)) (floor (- 0 0.5)) (/ (+ 1 -0.0) a) (- 0.0 0.0)))",
+            "(let ((a 7) (b 0)) (condition-case e (list (/ (* a a) (* b a))) (error e)))",
+            "(let ((a 7) (b x)) (condition-case e (+ 1 (* 2 (+ a b))) (error e)))",
+            "(let ((a 7) (b x)) (condition-case e (if (< 1 (* 2 (+ a b))) 1 2) (error e)))",
+            "(let ((a 7) (b x)) (condition-case e (progn (setq a (+ a b)) a) (error (list a e))))",
+            "(let ((a 7)) (list (setq a (1+ a)) (setq a (+ a a) a (* 2 a)) a))",
+            // Elements.
+            "(let ((v [1 [2 3] nil]) (i 0)) (list (aref v i) (aref (aref v (1+ i)) i) (aref v 2)))",
+            "(let ((v [1 2]) (i 1)) (list (+ (aref v 0) (aref v (- i 0))) (< (aref v -0.0) 5)))",
+            "(let ((v [1 2])) (condition-case e (+ 1 (aref v 2)) (error e)))",
+            "(let ((v [1 2])) (condition-case e (+ 1 (aref v 0.5)) (error e)))",
+            "(let ((v \"ab\")) (condition-case e (list (aref v 1) (+ 1 (aref v 0))) (error e)))",
+            "(let ((v [a 2])) (condition-case e (if (< 1 (aref v 0)) 1) (error e)))",
+            // Texts.
+            "(let ((a \"ab\") (b \"né\")) (list (string= a a) (string= a b) (if (string= a \"ab\") b)))",
+            "(let ((a \"ab\")) (condition-case e (string= a 'ab) (error e)))",
+            // From left to right, each with the value that it has then.
+            "(let ((a 1)) (list (+ a (setq a 5)) (+ (setq a 3) a) (- a (progn (setq a 1) 1)) a))",
+            "(let ((a 1)) (list (< a (setq a 0)) (eq a (setq a 5)) (equal (setq a 6) a)))",
+            "(let ((l (list 1 2))) (list (car l) (cons (car l) (setq l (cdr l))) (car l)))",
+            // Variables that a closure has, and those of the root.
+            "(let* ((a 1) (up (lambda () (setq a (1+ a))))) (list (+ a (funcall up) a) (< a 2) (1+ a)))",
+            "(let* ((l x) (cut (lambda () (setq l (cdr l))))) (funcall cut) (list (car l) (nth 0 l)))",
+            "(setq g 5) (list (+ g 1) (* g (+ g g)) (progn (setq g (1+ g)) g) (< g 7) (1- g))",
+            "(setq g 'a) (condition-case e (+ 1 g) (error e))",
+            "(condition-case e (+ 1 nowhere) (error e))",
+            "(condition-case e (if (< 1 nowhere) 1) (error e))",
+        ] {
+            again(&format!("(defun f (x) {body})"), "(f '((1 2) (3 4)))");
+            again(
+                &format!("(defun f (x) (list {body}))"),
+                "(f '((nil 2) (3)))",
+            );
+        }
+    }
+
     #[test]
     fn arguments_are_bound_in_the_same_way() {
         for (definition, call) in [
@@ -738,6 +806,9 @@ mod tests {
             "(list (g (progn (fset 'g (lambda (x) (list 'new x))) 1)))",
             "(progn (g 1) (eval '(defmacro g (x) ''macro)) (g (car 5)))",
             "(progn (eval '(defun later () 'now)) (later))",
+            "(progn (fset '+ (lambda (a b) 'new)) (list (+ 1 2) (let ((a 1)) (setq a (+ a a)) a)))",
+            "(progn (fset 'nth (lambda (a b) 'new)) (list (nth 0 '(1)) (if (nth 0 nil) 1 2)))",
+            "(progn (fset 'car (lambda (a) 5)) (list (+ 1 (car '(1))) (< (car '(1)) 3)))",
         ] {
             let source = format!(
                 "(defun g (x) x) (defun f () {body}) (defun k () (f))
@@ -750,6 +821,27 @@ mod tests {
                  (f) (f) (f) (f) (setq redefine t) (f) (f) (f)"
             );
             twins(&source);
+        }
+    }
+
+    /// What it alone kept goes with it: the vector is then of `w` only, and to
+    /// change that takes no copy, which would have its price.
+    #[test]
+    fn a_closure_is_released_when_it_is_redefined() {
+        for redefine in [
+            "(progn (g) (fset 'g (lambda () 1)))",
+            "(progn (g) (g) (h) (fset 'g (lambda () 1)))",
+            "(progn (g) (h))",
+            "(progn (h) (g) (fset 'g (lambda () 1)) (g))",
+            "(progn (g) (funcall (lambda () (fset 'g (lambda () 1)) (aset w 1 1))))",
+        ] {
+            twins(&format!(
+                "(setq w (make-vector 50 0) last nil)
+                 (defun h () (when last (fset 'g (lambda () 1))))
+                 (fset 'g (let ((u w)) (lambda () (length u))))
+                 (defun f (redefine) (if redefine (progn {redefine} (aset w 0 1)) (g) (h)) 2)
+                 (f nil) (f nil) (f nil) (f nil) (f nil) (setq last t) (f t)"
+            ));
         }
     }
 
@@ -1173,6 +1265,27 @@ mod tests {
                 assert_eq!(outcomes(true, fuel), interpreted, "{program}: {fuel}");
             }
         }
+    }
+
+    /// All the bytes of two texts are paid for at once. When there is too little
+    /// for that, what there is remains, for whoever handles the failure.
+    #[test]
+    fn texts_too_dear_to_compare_leave_the_fuel_there_is() {
+        let text = "x".repeat(1000);
+        let calls = "(k 'f) (k 'g) (k 'h) ".repeat(6);
+        let source = format!(
+            "(setq a \"{text}\" b \"{text}\")
+             (defun f (a b) (string= a b))
+             (defun g (a b) (if (string= a b) 1 2))
+             (defun h (a b) (list (string= a (progn b))))
+             (defun k (f) (condition-case nil (funcall f a b) (error (list 'dear f))))
+             {calls}"
+        );
+        let mut host = Host::new(true, true);
+        host.fuel = 1_500;
+        let prepared = trace(&source, &host, true);
+        assert_eq!(prepared, trace(&source, &host.interpreting(), true));
+        assert_eq!(prepared.matches("Ok((dear ").count(), 18, "{prepared}");
     }
 
     #[test]

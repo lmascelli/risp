@@ -602,16 +602,21 @@ stesso fanno `SharedAtom`, il contenitore di un atomo, ed `Env`, l'ambiente:
 ```rust
 fn drop_cons<T: LispContext>(cell: &mut ConsCell<T>) {
     let car = take_container(&mut cell.car);
-    let cdr = take_container(&mut cell.cdr);
-    if car.is_some() || cdr.is_some() {
-        drain(Cursor::Pair(car, cdr));
+    match (car, take_container(&mut cell.cdr)) {
+        (None, None) => {}
+        (None, Some(LispExp::Cons(next))) | (Some(LispExp::Cons(next)), None) => {
+            if let Some((car, cdr)) = release_cells(next) {
+                drain(Cursor::Pair(car, cdr));
+            }
+        }
+        (car, cdr) => drain(Cursor::Pair(car, cdr)),
     }
 }
 // in drain, per ogni figlio strutturale:
 let child = match value {
-    LispExp::Cons(cell) => Arc::into_inner(cell).map(|mut owned| {
-        Cursor::Pair(take_container(&mut owned.car), take_container(&mut owned.cdr))
-    }),
+    LispExp::Cons(cell) => {
+        release_cells(cell).map(|(car, cdr)| Cursor::Pair(car, cdr))
+    }
     LispExp::Form(items) | LispExp::Vector(items) => Arc::into_inner(items)
         .map(|mut owned| Cursor::Values(std::mem::take(&mut owned.0).into_iter())),
     LispExp::Map(map) => Arc::into_inner(map)
@@ -629,7 +634,10 @@ let child = match value {
 `Arc::into_inner` riesce solo per l'ultimo proprietario: un figlio che qualcun
 altro tiene vivo resta a lui, e il ciclo passa oltre. I genitori non finiti
 aspettano su una pila; il primo sta in una variabile, così una catena semplice
-o un contenitore piatto non allocano nulla.
+o un contenitore piatto non allocano nulla. Una lista di numeri, simboli,
+stringhe o coppie di questi, o di liste che ha anche qualcun altro, non passa
+nemmeno dalla pila: `release_cells` ne libera le celle una dopo l'altra, e si
+ferma alla prima il cui `car` ha altri valori da liberare.
 
 #canvas(height: 2.9cm)[
   #node(1.5cm, 0.6cm, 1.8cm, 0.6cm, [cella 1], fill: warm.lighten(85%))
@@ -2061,6 +2069,31 @@ perché `eval` è dell'API e restituisce un `EvalError`. I programmi di prova
 vanno da 1,3 a 1,8 volte più veloci che con risposte in memoria, 1,5 in media.
 Un errore costa un'allocazione, che però si ripaga: intercettarne uno in un
 ciclo prende 172 ns invece di 198.
+
+*Gli operandi.* Quelli di un'operazione (`Node::One`, `Node::Two`) quasi sempre si
+possono guardare dove sono: una costante, una variabile, o un `car`, un `cdr` o un
+`nth` di una di queste. `look` ne dà un riferimento, e così non si copia nulla né
+si conta un proprietario in più. `number` dà invece il numero, che resta in un
+registro anche attraverso operazioni aritmetiche una dentro l'altra, un `aref` o
+una variabile catturata. Quanti passi sono lo si sa già quando si prepara il
+codice: il nodo lo dice, e si addebitano insieme. Se dice zero, gli operandi si
+valutano uno per volta (`two_in_turn`): per conoscerne uno qualcosa deve girare, o
+l'operazione li vuole per sé, come `cons`. Così finisce anche quella che, viste le
+sue parti, non è delle facili (`easy_two`): guardarle non ha avuto effetti, e gli
+errori hanno ancora un solo autore.
+
+*Le chiamate.* Gli argomenti di una chiamata stanno in un vettore che diventa gli
+slot di chi è chiamato; quando questo ritorna il vettore, vuoto, serve per la
+chiamata dopo (`Spare`). Una chiusura che chiama sé stessa si riconosce
+dall'indirizzo e non conta un proprietario in più: chi l'ha chiamata la tiene già.
+Dell'ultima funzione chiamata invece non si tiene nulla: ridefinita, resterebbe
+viva con ciò che aveva catturato, e un `aset` pagherebbe una copia in più.
+
+*Lo stack.* `value`, `test`, `act` ed `end` si annidano quanto le espressioni, a
+ogni livello di una ricorsione. Perciò scelgono soltanto, e ciò che tiene
+qualcosa sullo stack sta in una funzione sua, mai espansa in loro; lo stesso vale
+per i casi rari, come gli errori. Una ricorsione non in coda arriva così più in
+fondo.
 
 *Il carburante* è lo stesso, unità per unità, ma pagato a gruppi: `owed` conta i
 passi fatti, e si salda prima che giri qualunque altra cosa, almeno ogni 64 passi

@@ -39,9 +39,9 @@ impl<T: LispContext> Iterator for ConsIter<T> {
     fn next(&mut self) -> Option<Self::Item> {
         match &self.cursor {
             LispExp::Cons(cell) => {
-                let cell = cell.clone();
+                let item = cell.car.clone();
                 self.cursor = cell.cdr.clone();
-                Some(cell.car.clone())
+                Some(item)
             }
             _ => None,
         }
@@ -168,13 +168,9 @@ fn drain<T: LispContext>(mut current: Cursor<T>) {
         };
 
         let child = match value {
-            Owned::Value(LispExp::Cons(cell)) => Arc::into_inner(cell).map(|mut owned| {
-                // The emptied cell's own Drop sees no structural children.
-                Cursor::Pair(
-                    take_container(&mut owned.car),
-                    take_container(&mut owned.cdr),
-                )
-            }),
+            Owned::Value(LispExp::Cons(cell)) => {
+                release_cells(cell).map(|(car, cdr)| Cursor::Pair(car, cdr))
+            }
             Owned::Value(LispExp::Form(items) | LispExp::Vector(items)) => Arc::into_inner(items)
                 .map(|mut owned| Cursor::Values(std::mem::take(&mut owned.0).into_iter())),
             Owned::Value(LispExp::Map(map)) => Arc::into_inner(map)
@@ -208,11 +204,55 @@ fn drain<T: LispContext>(mut current: Cursor<T>) {
     }
 }
 
+/// What a cell has that may own further values.
+type Contents<T> = (Option<LispExp<T>>, Option<LispExp<T>>);
+
+/// Release `cell`, or return it when it is up to us to release it and it may
+/// own further values.
+fn release_plain<T: LispContext>(cell: Arc<ConsCell<T>>) -> Option<Arc<ConsCell<T>>> {
+    if !is_container(&cell.car) && !is_container(&cell.cdr) {
+        return None;
+    }
+    if Arc::strong_count(&cell) == 1 {
+        return Some(cell);
+    }
+    // The others may have released it just now.
+    Arc::into_inner(cell).map(Arc::new)
+}
+
+/// Release `cell` and those after it while nothing else has them, up to one
+/// whose car and cdr both have further values to release: these are returned.
+/// So no cursor is needed, nor copies of one, for a list of numbers, symbols,
+/// strings or pairs of them, or of lists that somebody else has too.
+fn release_cells<T: LispContext>(mut cell: Arc<ConsCell<T>>) -> Option<Contents<T>> {
+    loop {
+        let mut owned = Arc::into_inner(cell)?;
+        // The emptied cell's own Drop sees no structural children.
+        let car = take_container(&mut owned.car);
+        cell = match (car, take_container(&mut owned.cdr)) {
+            (None, None) => return None,
+            (None, Some(LispExp::Cons(next))) | (Some(LispExp::Cons(next)), None) => next,
+            (Some(LispExp::Cons(first)), Some(LispExp::Cons(next))) => {
+                if let Some(first) = release_plain(first) {
+                    return Some((Some(LispExp::Cons(first)), Some(LispExp::Cons(next))));
+                }
+                next
+            }
+            contents => return Some(contents),
+        }
+    }
+}
+
 fn drop_cons<T: LispContext>(cell: &mut ConsCell<T>) {
     let car = take_container(&mut cell.car);
-    let cdr = take_container(&mut cell.cdr);
-    if car.is_some() || cdr.is_some() {
-        drain(Cursor::Pair(car, cdr));
+    match (car, take_container(&mut cell.cdr)) {
+        (None, None) => {}
+        (None, Some(LispExp::Cons(next))) | (Some(LispExp::Cons(next)), None) => {
+            if let Some((car, cdr)) = release_cells(next) {
+                drain(Cursor::Pair(car, cdr));
+            }
+        }
+        (car, cdr) => drain(Cursor::Pair(car, cdr)),
     }
 }
 

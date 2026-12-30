@@ -72,13 +72,28 @@ fn is_unbound<T: LispContext>(value: &LispExp<T>) -> bool {
     matches!(value, LispExp::Number(n) if n.to_bits() == UNBOUND)
 }
 
+/// Drop VALUE. Most are numbers, which own nothing: those without a call.
+#[inline(always)]
+pub(super) fn release<T: LispContext>(value: LispExp<T>) {
+    if matches!(value, LispExp::Number(_)) {
+        std::mem::forget(value);
+    }
+}
+
 /// The variables of one run.
 #[derive(Debug)]
 pub(crate) struct Slots<T: LispContext> {
     here: Vec<LispExp<T>>,
+    /// Where the others are: for most runs there are none.
+    away: Option<Box<Away<T>>>,
+}
+
+/// The variables whose home is elsewhere.
+#[derive(Clone, Debug)]
+struct Away<T: LispContext> {
     /// For each slot, zero if its value is here, or which of the homes has it,
-    /// counting from one. Empty when there are no homes.
-    away: Vec<usize>,
+    /// counting from one.
+    slots: Vec<usize>,
     homes: Vec<Arc<Env<T>>>,
 }
 
@@ -88,12 +103,14 @@ impl<T: LispContext> Slots<T> {
     }
 
     /// COUNT slots, the first of which have VALUES.
+    #[inline]
     pub(super) fn new(mut values: Vec<LispExp<T>>, count: usize) -> Self {
-        values.resize_with(count.max(values.len()), unbound);
+        if values.len() < count {
+            values.resize_with(count, unbound);
+        }
         Self {
             here: values,
-            away: Vec::new(),
-            homes: Vec::new(),
+            away: None,
         }
     }
 
@@ -101,39 +118,71 @@ impl<T: LispContext> Slots<T> {
     pub(super) fn make_room(&mut self, count: usize) {
         let count = count.max(self.here.len());
         self.here.resize_with(count, unbound);
-        if self.some_away() {
-            self.away.resize(count, 0);
+        if let Some(away) = &mut self.away {
+            away.slots.resize(count, 0);
         }
+    }
+
+    /// Release all, and return the vector that they were in.
+    #[inline]
+    pub(super) fn into_empty(self) -> Vec<LispExp<T>> {
+        let mut values = self.here;
+        values.clear();
+        values
     }
 
     /// Whether any variable has its home elsewhere.
-    #[inline]
+    #[inline(always)]
     pub(super) fn some_away(&self) -> bool {
-        !self.homes.is_empty()
+        self.away.is_some()
     }
 
     fn home(&self, slot: usize) -> Option<&Arc<Env<T>>> {
-        match self.away.get(slot) {
-            None | Some(0) => None,
-            Some(home) => Some(&self.homes[home - 1]),
+        let away = self.away.as_ref()?;
+        Some(&away.homes[away.slots[slot].checked_sub(1)?])
+    }
+
+    /// The value of the variable where it is, unless its home is elsewhere.
+    #[inline(always)]
+    pub(super) fn here(&self, slot: usize) -> Option<&LispExp<T>> {
+        if let Some(away) = &self.away
+            && away.slots[slot] != 0
+        {
+            return None;
         }
+        Some(&self.here[slot])
     }
 
     #[inline]
     pub(super) fn get(&self, slot: usize) -> LispExp<T> {
-        match self.some_away().then(|| self.home(slot)).flatten() {
-            None => self.here[slot].clone(),
-            Some(home) => home.with_slot(slot, |value| value.clone()),
+        match self.here(slot) {
+            Some(value) => value.clone(),
+            None => self.with_away(slot, |value| value.clone()),
         }
     }
 
     /// Whether the variable is non-nil, without a copy of it.
     #[inline]
     pub(super) fn is_truthy(&self, slot: usize) -> bool {
-        match self.some_away().then(|| self.home(slot)).flatten() {
-            None => self.here[slot].is_truthy(),
-            Some(home) => home.with_slot(slot, |value| value.is_truthy()),
+        match self.here(slot) {
+            Some(value) => value.is_truthy(),
+            None => self.with_away(slot, |value| value.is_truthy()),
         }
+    }
+
+    fn is_bound(&self, slot: usize) -> bool {
+        match self.here(slot) {
+            Some(value) => !is_unbound(value),
+            None => self.with_away(slot, |value| !is_unbound(value)),
+        }
+    }
+
+    /// Do WITH on the value of a variable whose home is elsewhere.
+    #[cold]
+    #[inline(never)]
+    fn with_away<R>(&self, slot: usize, with: impl FnOnce(&LispExp<T>) -> R) -> R {
+        let home = self.home(slot).expect("its home is elsewhere");
+        home.with_slot(slot, |value| with(value))
     }
 
     /// Do CHANGE to the value of the variable, wherever that is.
@@ -152,11 +201,11 @@ impl<T: LispContext> Slots<T> {
     #[inline]
     pub(super) fn set(&mut self, slot: usize, value: LispExp<T>) {
         // The old value is released when no lock is held.
-        let _old = if self.some_away() {
+        release(if self.some_away() {
             self.change(slot, |old| std::mem::replace(old, value))
         } else {
             std::mem::replace(&mut self.here[slot], value)
-        };
+        });
     }
 
     /// Bind the variable anew: whatever sees the old one keeps that.
@@ -165,7 +214,7 @@ impl<T: LispContext> Slots<T> {
         if self.some_away() {
             self.leave(slot);
         }
-        self.here[slot] = value;
+        release(std::mem::replace(&mut self.here[slot], value));
     }
 
     /// The variable is no longer in scope, or not yet.
@@ -176,37 +225,43 @@ impl<T: LispContext> Slots<T> {
 
     /// The slot is no longer what its home knows.
     fn leave(&mut self, slot: usize) {
-        let home = std::mem::take(&mut self.away[slot]);
-        if home != 0 && !self.away.contains(&home) {
+        let Some(away) = &mut self.away else {
+            return;
+        };
+        let home = std::mem::take(&mut away.slots[slot]);
+        if home != 0 && !away.slots.contains(&home) {
             self.forget(home);
         }
     }
 
     /// Remove a home where none of these slots is.
     fn forget(&mut self, home: usize) {
-        self.homes.swap_remove(home - 1);
-        let moved = self.homes.len() + 1;
-        for away in &mut self.away {
-            if *away == moved {
-                *away = home;
+        let away = self.away.as_mut().expect("it has that home");
+        away.homes.swap_remove(home - 1);
+        let moved = away.homes.len() + 1;
+        for slot in &mut away.slots {
+            if *slot == moved {
+                *slot = home;
             }
         }
-        if self.homes.is_empty() {
-            self.away.clear();
+        if away.homes.is_empty() {
+            self.away = None;
         }
     }
 
     /// Bring back the variables whose home nothing else keeps any more.
     #[cold]
     pub(super) fn come_back(&mut self) {
-        for home in (1..=self.homes.len()).rev() {
+        let count = self.away.as_ref().map_or(0, |away| away.homes.len());
+        for home in (1..=count).rev() {
+            let away = self.away.as_mut().expect("it has that home");
             // The run may have a weak reference, which it alone upgrades.
-            if Arc::strong_count(&self.homes[home - 1]) > 1 {
+            if Arc::strong_count(&away.homes[home - 1]) > 1 {
                 continue;
             }
-            let env = self.homes[home - 1].clone();
+            let env = away.homes[home - 1].clone();
             env.with_frame_locked(|frame| {
-                for (slot, away) in self.away.iter_mut().enumerate() {
+                for (slot, away) in away.slots.iter_mut().enumerate() {
                     if *away == home {
                         self.here[slot] = std::mem::replace(&mut frame.slots.here[slot], unbound());
                         *away = 0;
@@ -272,6 +327,18 @@ impl<T: LispContext> Frame<T> {
         &mut self.slots.here[slot]
     }
 
+    /// The value of a variable where it is, if it is among the slots of this
+    /// frame and nothing hides it.
+    pub(crate) fn here(&self, name: &Name) -> Option<&LispExp<T>> {
+        if self.has_additions() {
+            return None;
+        }
+        let mut visible = self.locals.visible(self.at);
+        let local = visible.find(|local| Arc::ptr_eq(&local.name, name))?;
+        let value = self.slots.here(local.slot)?;
+        (!is_unbound(value)).then_some(value)
+    }
+
     pub(crate) fn get(&self, name: &Name) -> Option<LispExp<T>> {
         let added = self
             .added
@@ -298,7 +365,7 @@ impl<T: LispContext> Frame<T> {
             .visible(self.at)
             .filter(|local| Arc::ptr_eq(&local.name, name))
             .map(|local| local.slot)
-            .find(|&slot| !is_unbound(&self.slots.get(slot)));
+            .find(|&slot| self.slots.is_bound(slot));
         let Some(slot) = slot else {
             let binds = |scope: &&Arc<Env<T>>| {
                 in_links(std::slice::from_ref(*scope), Namespace::Variables, name).is_some()
@@ -327,7 +394,7 @@ impl<T: LispContext> Frame<T> {
 
     pub(crate) fn visible_names(&self) -> impl Iterator<Item = &Name> {
         let visible = self.locals.visible(self.at);
-        let bound = visible.filter(|local| !is_unbound(&self.slots.get(local.slot)));
+        let bound = visible.filter(|local| self.slots.is_bound(local.slot));
         let added = self.added.iter().map(|(name, _)| name);
         bound.map(|local| &local.name).chain(added)
     }
@@ -335,7 +402,8 @@ impl<T: LispContext> Frame<T> {
     /// The scopes that the frame needs, moved out for a release that does not
     /// recurse.
     pub(crate) fn take_scopes(&mut self) -> Vec<Arc<Env<T>>> {
-        let mut scopes = std::mem::take(&mut self.slots.homes);
+        let away = self.slots.away.take();
+        let mut scopes = away.map_or_else(Vec::new, |away| away.homes);
         scopes.append(&mut self.links);
         scopes
     }
@@ -362,27 +430,33 @@ impl<T: LispContext> Frame<T> {
         let count = self.slots.here.len();
         let mut kept = Slots::new(Vec::new(), count);
         // This frame goes on needing the homes of what it can see.
-        kept.homes.clone_from(&self.slots.homes);
-        kept.homes.push(home.clone());
-        let new = kept.homes.len();
-        kept.away = self.slots.away.clone();
-        kept.away.resize(count, 0);
+        let mut away = match &self.slots.away {
+            Some(away) => away.clone(),
+            None => Box::new(Away {
+                slots: vec![0; count],
+                homes: Vec::with_capacity(1),
+            }),
+        };
+        away.homes.push(home.clone());
+        let new = away.homes.len();
         let mut seen = vec![false; count];
         for local in self.locals.visible(self.at) {
             seen[local.slot] = true;
         }
         for (slot, seen) in seen.into_iter().enumerate() {
-            if kept.away[slot] != 0 {
+            if away.slots[slot] != 0 {
                 continue;
             }
             if seen {
-                kept.away[slot] = new;
+                away.slots[slot] = new;
             } else {
                 // It has a value that a name will have, or none.
                 kept.here[slot] = std::mem::replace(&mut self.slots.here[slot], unbound());
             }
         }
-        if !kept.away.contains(&new) {
+        let used = away.slots.contains(&new);
+        kept.away = Some(away);
+        if !used {
             kept.forget(new);
         }
         kept

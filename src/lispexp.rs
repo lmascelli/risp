@@ -157,7 +157,6 @@ fn t_name() -> &'static Arc<String> {
 ///
 /// New kinds of value can be added without a major version: a `match` on
 /// it outside this crate needs a `_` arm.
-#[derive(Clone)]
 #[non_exhaustive]
 pub enum LispExp<T: LispContext> {
     /// Vector-backed syntax used for evaluation. Use [`Self::proper_list`]
@@ -191,6 +190,41 @@ pub enum LispExp<T: LispContext> {
     /// A cooperative suspended computation.
     Fiber(SharedFiber<T>),
     ThreadHandle(SharedThreadHandle<T>),
+}
+
+/// Numbers are the most frequent values by far, and the only ones that share
+/// nothing: they are copied without a call.
+impl<T: LispContext> Clone for LispExp<T> {
+    #[inline]
+    fn clone(&self) -> Self {
+        match self {
+            Self::Number(n) => Self::Number(*n),
+            shared => shared.share(),
+        }
+    }
+}
+
+impl<T: LispContext> LispExp<T> {
+    /// Another owner of the same allocation.
+    #[inline(never)]
+    fn share(&self) -> Self {
+        match self {
+            Self::Form(items) => Self::Form(items.clone()),
+            Self::Cons(cell) => Self::Cons(cell.clone()),
+            Self::Vector(items) => Self::Vector(items.clone()),
+            Self::Map(map) => Self::Map(map.clone()),
+            Self::Number(n) => Self::Number(*n),
+            Self::Symbol(name) => Self::Symbol(name.clone()),
+            Self::String(text) => Self::String(text.clone()),
+            Self::Lambda(lambda) => Self::Lambda(lambda.clone()),
+            Self::Primitive(primitive) => Self::Primitive(primitive.clone()),
+            Self::Native(native) => Self::Native(native.clone()),
+            Self::Atom(atom) => Self::Atom(atom.clone()),
+            Self::HashTable(table) => Self::HashTable(table.clone()),
+            Self::Fiber(fiber) => Self::Fiber(fiber.clone()),
+            Self::ThreadHandle(handle) => Self::ThreadHandle(handle.clone()),
+        }
+    }
 }
 
 /// Compare compound values using an explicit work stack.
