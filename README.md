@@ -3,7 +3,7 @@
 An embeddable Lisp interpreter written in Rust, with lexical closures,
 native primitives, cooperative fibers and optional execution metering. It
 is the interpreter of the rsedit editor. It has no dependencies, unless the
-feature `native-kernels` is on.
+feature `native-kernels` or `mimalloc` is on.
 
 ## From Rust
 
@@ -114,6 +114,14 @@ be a [kernel](#kernels).
 
 To fill a vector, use `(aset v i x)`: it writes into the vector of the variable
 `v`, while `(setq v (vector-set v i x))` copies it at every turn.
+
+Lists are many small pieces of memory. With the feature `mimalloc` they come
+from [mimalloc](https://github.com/microsoft/mimalloc), and not from the
+system's own allocator. On Linux, in a program with more than one thread, making
+them takes about a fifth less time, and about a third less with musl; with one
+thread and glibc it takes the same. mimalloc becomes the allocator of the whole
+program, which has only one: leave the feature off in a program that declares
+its own. It is written in C, and the build needs a C compiler.
 
 ## Limits today
 

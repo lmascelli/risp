@@ -99,7 +99,7 @@ il rimando.
 #ref-table(
   columns: (auto, 1fr),
   header: ([File], [Contenuto]),
-  [`lib.rs`], [Dichiarazione dei moduli e superficie pubblica del crate (@esporta).],
+  [`lib.rs`], [Dichiarazione dei moduli e superficie pubblica del crate (@esporta); con la feature `mimalloc`, l'allocatore (@allocatore).],
   [`context.rs`], [Il trait `LispContext`: il contratto con l'host (@contratto).],
   [`lispexp.rs`], [`LispExp`, il tipo di ogni valore e di ogni forma; l'obarray dei simboli; uguaglianza e stampa.],
   [`types.rs`], [`ConsCell`, `Lambda`, `SharedAtom`, `Frame`, `FiberState`, `SharedFiber`, `LispPrimitive`.],
@@ -670,6 +670,35 @@ solo nella radice e non formano catene. Il `Drop` di `Env` ha un costo per
 l'API: i campi pubblici di un `Env` non si possono più estrarre per
 spostamento (`let Env { variables, .. } = env` non compila); si leggono e si
 modificano come prima, attraverso i lock.
+
+== Da dove viene la memoria <allocatore>
+
+Ogni cella è un pezzo di memoria per conto suo, e Risp lo chiede
+all'allocatore del programma. Con la feature `mimalloc` è `lib.rs` a dire qual
+è, con `#[global_allocator]`: viene da mimalloc allora la memoria di tutto il
+programma, non solo quella di Risp. Un programma ha un allocatore solo, e con
+quello di un host che dichiara il suo il compilatore si ferma: a scegliere è
+l'host, e per questo la feature è spenta per default. Così, inoltre, Risp resta
+senza dipendenze e si compila senza un compilatore C, che mimalloc vuole.
+
+#ref-table(
+  columns: (1fr, auto, auto),
+  header: ([300.000 liste di due numeri, su Linux], [allocatore del sistema], [mimalloc]),
+  [glibc, un thread solo], [90 ms], [93 ms],
+  [glibc, e un secondo thread che dorme], [114 ms], [94 ms],
+  [musl, un thread solo], [120 ms], [94 ms],
+  [musl, e un secondo thread che dorme], [137 ms], [94 ms],
+)
+
+glibc ha una strada più breve per il programma con un thread solo, e un host che
+ne ha altri, come un editor, la perde. A programma fermo mimalloc prende mezzo
+MB in più. La memoria liberata musl la rende subito al sistema, e glibc la
+tiene; mimalloc la rende appena il programma torna a chiederne, e delle 300.000
+liste, 59 MB, ne restano 4. `no_thp`, in `Cargo.toml`, toglie le pagine da 2 MB,
+che mimalloc chiede subito a Linux e che raddoppiano la memoria di un programma
+che non fa niente. I test che contano le allocazioni
+(`tests/perf/allocations.rs`) hanno un allocatore loro, anche con la feature
+accesa.
 
 == Sintassi e dati: `Form` contro `Cons` <sintassi-dati>
 
@@ -3171,7 +3200,7 @@ in `man/risp-base-index.txt`.
 
 Con la feature `native-kernels` un kernel diventa codice macchina, tradotto da
 Cranelift, e i cicli sui numeri vanno centinaia di volte più veloci. Senza la
-feature risp non ha dipendenze, i kernel sono interpretati e
+feature Cranelift non si compila nemmeno, i kernel sono interpretati e
 `(kernel-status 'nome)` risponde `(unavailable)`.
 
 #key[

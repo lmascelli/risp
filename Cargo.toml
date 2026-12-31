@@ -6,8 +6,12 @@ edition = "2024"
 [features]
 # Optional test-only allocator instrumentation; run separately from timing.
 perf-alloc = []
-# Compile the functions of `defkernel` to machine code. Without it risp has no
-# dependencies.
+# Make mimalloc the allocator of the whole program, in place of the system's
+# own. It is written in C, and the build needs a C compiler. A program has one
+# allocator: leave this off in one that declares its own.
+mimalloc = ["dep:mimalloc"]
+# Compile the functions of `defkernel` to machine code. Without it and
+# `mimalloc` risp has no dependencies.
 native-kernels = [
     "dep:cranelift-codegen",
     "dep:cranelift-frontend",
@@ -24,3 +28,11 @@ cranelift-frontend = { version = "=0.138.2", optional = true }
 cranelift-jit = { version = "=0.138.2", optional = true }
 cranelift-module = { version = "=0.138.2", optional = true }
 cranelift-native = { version = "=0.138.2", optional = true }
+
+# Without huge pages, which Linux would give it from the start: they double the
+# memory of a program that does nothing.
+[dependencies.mimalloc]
+version = "0.1"
+default-features = false
+features = ["no_thp"]
+optional = true
